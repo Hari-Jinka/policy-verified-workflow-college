@@ -1,0 +1,16 @@
+services:
+  - id: makeup_exam
+    name: Make-up examination
+    description: Apply for a make-up of a missed internal exam
+  - id: bonafide
+    name: Bonafide certificate
+    description: Request a bonafide certificate
+  - id: leave
+    name: Leave application
+    description: Apply for leave
+  - id: hostel_change
+    name: Hostel change
+    description: Request a change of hostel or room
+  - id: fee_concession
+    name: Fee concession
+    description: Request a fee concession

@@ -1,0 +1,24 @@
+# ILLUSTRATIVE rules from the draft report appendix.
+# Replace with your college's real rules after the office confirms them.
+service: makeup_exam
+version: "draft-0.1"
+rules:
+  - id: MX-01
+    type: action_before
+    action: verify_documents
+    before: request_approval
+    message: verify_documents must happen before any request_approval
+  - id: MX-02
+    type: required_approvals
+    approvers: [class_advisor, hod]
+    message: approval from class_advisor and hod is required
+  - id: MX-03
+    type: approval_order
+    first: class_advisor
+    then: hod
+    message: hod approval must depend on class_advisor approval
+  - id: MX-04
+    type: required_inputs
+    action: submit_form
+    inputs: [makeup_form, supporting_document]
+    message: makeup_form and supporting_document must be listed as inputs

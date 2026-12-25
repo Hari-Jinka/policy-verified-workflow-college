@@ -1,0 +1,18 @@
+# Closed action catalogue: the LLM may only use these actions and actors.
+actions:
+  submit_form:
+    description: Student submits a form with inputs
+  verify_documents:
+    description: Office checks the submitted documents
+  request_approval:
+    description: An authority is asked to approve
+  notify_student:
+    description: System tells the student the outcome
+actors:
+  - student
+  - office
+  - class_advisor
+  - hod
+  - dean
+  - warden
+  - system
