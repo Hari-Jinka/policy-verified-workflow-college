@@ -50,6 +50,12 @@ class OpenAICompatibleLLM:
 
 def make_client_from_env() -> LLMClient:
     provider = os.getenv("LLM_PROVIDER", "fake").lower()
+    if provider == "fake":  # demo mode: no API key needed, always the same two drafts
+        import json
+
+        from src.generator.samples import DRAFT, FIXED
+
+        return FakeLLM([json.dumps(DRAFT), json.dumps(FIXED)])
     if provider == "openai_compatible":
         return OpenAICompatibleLLM(
             base_url=os.environ["LLM_BASE_URL"],
@@ -58,4 +64,4 @@ def make_client_from_env() -> LLMClient:
             timeout=float(os.getenv("LLM_TIMEOUT_S", "30")),
             temperature=float(os.getenv("LLM_TEMPERATURE", "0")),
         )
-    raise ValueError("Set LLM_PROVIDER=openai_compatible (and LLM_BASE_URL, LLM_MODEL, LLM_API_KEY) or use FakeLLM in tests")
+    raise ValueError("LLM_PROVIDER must be fake or openai_compatible (with LLM_BASE_URL, LLM_MODEL, LLM_API_KEY)")

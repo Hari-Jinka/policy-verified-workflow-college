@@ -24,7 +24,7 @@ class Result:
     reason: str = ""
 
 
-def run(request: str, llm: LLMClient, service: str | None = None, max_rounds: int = 3, include_rules: bool = True) -> Result:
+def run(request: str, llm: LLMClient, service: str | None = None, max_rounds: int = 3, include_rules: bool = True, on_round=None) -> Result:
     catalogue = load_catalogue()
     services = load_yaml(ROOT / "catalogue" / "services.yaml")["services"]
     known = {s["id"] for s in services}
@@ -55,7 +55,11 @@ def run(request: str, llm: LLMClient, service: str | None = None, max_rounds: in
             violations = report.violations
             if report.valid:
                 rounds.append(Round(n, raw, wf, []))
+                if on_round:
+                    on_round(rounds[-1])
                 return Result("released", wf, rounds)
         rounds.append(Round(n, raw, wf, violations))
+        if on_round:
+            on_round(rounds[-1])
         previous = raw
     return Result("referred", None, rounds, reason=f"still invalid after {max_rounds} rounds")
