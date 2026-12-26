@@ -83,6 +83,10 @@ def check_rule(wf: Workflow, rule: dict) -> list[Violation]:
                 for i in rule["inputs"]:
                     if i not in s.inputs:
                         out.append(Violation(rule=rid, step=s.id, message=f"required input '{i}' not listed"))
+    elif t == "action_actor":
+        for s in wf.steps:
+            if s.action == rule["action"] and s.actor != rule["actor"]:
+                out.append(Violation(rule=rid, step=s.id, message=msg))
     else:
         out.append(Violation(rule=rid, step=None, message=f"unknown rule type {t}"))
     return out

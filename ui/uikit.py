@@ -11,9 +11,11 @@ DEFAULT_OFFICER_KEY = os.getenv("OFFICER_KEY", "officer-dev")
 TERMINAL = ("released", "referred", "failed", "officer_approved", "resolved")
 
 ACTOR_SHORT = {"student": "Student", "office": "Office", "class_advisor": "Class Advisor", "hod": "HOD",
-               "dean": "Dean", "warden": "Warden", "system": "System"}
+               "dean": "Dean", "warden": "Warden", "system": "System", "faculty": "Faculty",
+               "lab_incharge": "Lab In-charge"}
 ACTION_LABEL = {"submit_form": "Submit Form", "verify_documents": "Verify Documents",
-                "request_approval": "Approval", "notify_student": "Notify Student"}
+                "request_approval": "Approval", "notify_student": "Notify Student",
+                "confirm_availability": "Confirm Availability", "notify_requester": "Notify Requester"}
 STATUS_LABEL = {"released": "Verified", "officer_approved": "Approved by officer", "resolved": "Resolved",
                 "referred": "Referred", "failed": "Failed", "queued": "Queued", "running": "Checking"}
 STATUS_CLASS = {"released": "ok", "officer_approved": "ok", "resolved": "ok", "referred": "bad", "failed": "bad",
@@ -23,6 +25,7 @@ EXAMPLES = {
     "bonafide": "I need a bonafide certificate for a bank loan application.",
     "leave": "I need to apply for leave for three days because of a family function.",
     "hostel_change": "I want to change my hostel room because of a roommate issue.",
+    "lab_booking": "I am a faculty member and need to book the computer lab on Friday from 10 am to 1 pm for a practical class.",
     "fee_concession": "I would like to apply for a fee concession because of financial difficulty.",
 }
 
@@ -131,7 +134,7 @@ def status_pill(status):
 def step_title(s):
     if s["action"] == "request_approval":
         return f'{ACTOR_SHORT.get(s["actor"], s["actor"])} Approval', ""
-    sub = "" if s["action"] == "notify_student" else ACTOR_SHORT.get(s["actor"], s["actor"])
+    sub = "" if s["action"] in ("notify_student", "notify_requester") else ACTOR_SHORT.get(s["actor"], s["actor"])
     return ACTION_LABEL.get(s["action"], s["action"]), sub
 
 

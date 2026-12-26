@@ -1,0 +1,29 @@
+# ILLUSTRATIVE rules for faculty lab booking.
+# Replace with your college's real rules after the HOD / lab in-charge confirm them.
+service: lab_booking
+version: "draft-0.1"
+rules:
+  - id: LB-01
+    type: action_before
+    action: confirm_availability
+    before: request_approval
+    message: the lab in-charge must confirm availability before any request_approval
+  - id: LB-02
+    type: required_approvals
+    approvers: [hod]
+    message: approval from hod is required
+  - id: LB-03
+    type: action_actor
+    action: confirm_availability
+    actor: lab_incharge
+    message: confirm_availability must be done by lab_incharge
+  - id: LB-04
+    type: action_actor
+    action: submit_form
+    actor: faculty
+    message: the booking form must be submitted by faculty
+  - id: LB-05
+    type: required_inputs
+    action: submit_form
+    inputs: [lab_booking_form, requested_slot]
+    message: lab_booking_form and requested_slot must be listed as inputs

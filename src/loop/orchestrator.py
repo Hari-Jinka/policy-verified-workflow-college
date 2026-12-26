@@ -2,7 +2,7 @@
 from dataclasses import dataclass, field
 
 from src.generator.generate import parse_workflow
-from src.generator.llm_client import LLMClient
+from src.generator.llm_client import LLMClient, LLMError
 from src.generator.prompts import build_system_prompt, build_user_prompt
 from src.verifier.engine import ROOT, load_catalogue, load_rules, load_yaml, verify
 from src.verifier.models import Violation, Workflow
@@ -41,7 +41,7 @@ def run(request: str, llm: LLMClient, service: str | None = None, max_rounds: in
         try:
             raw = llm.complete(system, build_user_prompt(request, previous, violations))
         except Exception as e:  # timeout, network, quota ... never release on error
-            return Result("referred", None, rounds, reason=f"LLM call failed: {type(e).__name__}")
+            return Result("referred", None, rounds, reason=f"LLM call failed: {e if isinstance(e, LLMError) else type(e).__name__}")
         wf, err = parse_workflow(raw)
         if err:
             violations = [Violation(rule="FORMAT-01", message=err)]

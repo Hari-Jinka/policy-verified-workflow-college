@@ -56,3 +56,12 @@ def test_policy_hints_are_in_prompt_when_enabled():
 def test_parse_accepts_markdown_fenced_json():
     wf, err = parse_workflow("```json\n" + json.dumps(FIXED) + "\n```")
     assert err is None and wf.service == "makeup_exam"
+
+
+def test_http_error_reason_shows_status_and_message(monkeypatch):
+    import httpx
+    from src.generator.llm_client import OpenAICompatibleLLM
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: httpx.Response(
+        401, json={"error": {"message": "Invalid API Key"}}, request=httpx.Request("POST", "http://x")))
+    res = run("I missed my internal exam, how do I apply?", OpenAICompatibleLLM("http://x", "m", "SECRET-KEY"), service=None)
+    assert res.status == "referred" and "HTTP 401: Invalid API Key" in res.reason and "SECRET-KEY" not in res.reason

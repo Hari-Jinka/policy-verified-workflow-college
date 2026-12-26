@@ -8,11 +8,17 @@ actions:
     description: An authority is asked to approve
   notify_student:
     description: System tells the student the outcome
+  confirm_availability:
+    description: A resource owner (for example a lab in-charge) confirms the resource is free and allocates it
+  notify_requester:
+    description: System tells the requester (for example a faculty member) the outcome
 actors:
   - student
+  - faculty
   - office
   - class_advisor
   - hod
   - dean
   - warden
+  - lab_incharge
   - system

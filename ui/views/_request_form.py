@@ -38,6 +38,7 @@ def render(show_banner):
                           args=(ui.EXAMPLES.get(s["id"], s["description"]),))
 
     if go:
+        st.session_state.pop("last_rid", None)  # never keep showing an older result after a new submit
         text = st.session_state.text.strip()
         if len(text) < 10:
             st.warning("Please write at least 10 characters.")

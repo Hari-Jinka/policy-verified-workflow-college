@@ -5,6 +5,10 @@ from typing import Protocol
 import httpx
 
 
+class LLMError(Exception):
+    """The model server answered with an error. The message is safe to show: it never contains the API key."""
+
+
 class LLMClient(Protocol):
     def complete(self, system: str, user: str) -> str: ...
 
@@ -44,7 +48,12 @@ class OpenAICompatibleLLM:
             ],
         }
         r = httpx.post(f"{self.base_url}/chat/completions", headers=headers, json=payload, timeout=self.timeout)
-        r.raise_for_status()
+        if r.status_code >= 400:
+            try:
+                detail = r.json()["error"]["message"]
+            except Exception:
+                detail = r.text
+            raise LLMError(f"HTTP {r.status_code}: {detail[:200]}")
         return r.json()["choices"][0]["message"]["content"]
 
 

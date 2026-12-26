@@ -14,3 +14,6 @@ services:
   - id: fee_concession
     name: Fee concession
     description: Request a fee concession
+  - id: lab_booking
+    name: Lab booking
+    description: Faculty request to book a laboratory for a date and time slot

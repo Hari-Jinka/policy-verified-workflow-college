@@ -1,8 +1,11 @@
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from src.api.routes import router
+
+load_dotenv(override=True)  # .env (never committed) wins over stray shell variables like LLM_PROVIDER=fake
 
 app = FastAPI(title="Policy-Verified Workflow API", version="0.3.0")
 app.include_router(router)
@@ -21,9 +24,22 @@ async def validation_error(request, exc):
                         "message": "invalid request", "details": details}})
 
 
+def _llm_info():
+    """Which model answers requests. Never includes the key."""
+    import os
+    provider = os.getenv("LLM_PROVIDER", "fake").lower()
+    return {"provider": provider, "model": os.getenv("LLM_MODEL") or ("demo (always the same answer)" if provider == "fake" else "")}
+
+
+@app.on_event("startup")
+def announce_llm():
+    info = _llm_info()
+    print(f"[startup] LLM provider={info['provider']} model={info['model']}")
+
+
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "llm": _llm_info()}
 
 
 @app.get("/")

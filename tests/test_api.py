@@ -69,7 +69,7 @@ def test_unknown_request_is_404_with_error_shape(client):
 
 def test_services_list(client):
     names = [s["id"] for s in client.get("/api/v1/services").json()]
-    assert "makeup_exam" in names and len(names) == 5
+    assert "makeup_exam" in names and len(names) == 6 and "lab_booking" in names
 
 
 # ---------------- officer console / v0.3 ----------------
@@ -199,3 +199,12 @@ def test_old_database_is_migrated(tmp_path, monkeypatch):
     from src.storage import db
     assert db.get_request("rq_old")["decision"] is None
     assert db.stats()["total"] == 1
+
+
+def test_lab_booking_end_to_end(client):
+    from tests.test_verifier import LAB_GOOD
+    use_llm([json.dumps(LAB_GOOD)])
+    rid = client.post("/api/v1/requests", json={"text": "I am faculty and need the computer lab on Friday 10 to 1 for a practical"}).json()["request_id"]
+    s = client.get(f"/api/v1/requests/{rid}").json()
+    assert s["status"] == "released" and s["service"] == "lab_booking" and s["rounds_used"] == 1
+    assert "Responsible roles" in [c["label"] for c in s["checks"]] and all(c["ok"] for c in s["checks"])

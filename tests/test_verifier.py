@@ -55,3 +55,35 @@ def test_cycle_is_detected():
     bad = {**REVISED, "steps": [dict(s) for s in REVISED["steps"]]}
     bad["steps"][0]["depends_on"] = ["s5"]
     assert "SCHEMA-05" in rules_hit(bad)
+
+
+LAB_GOOD = {"service": "lab_booking", "steps": [
+    {"id": "s1", "action": "submit_form", "actor": "faculty", "inputs": ["lab_booking_form", "requested_slot"]},
+    {"id": "s2", "action": "confirm_availability", "actor": "lab_incharge", "depends_on": ["s1"]},
+    {"id": "s3", "action": "request_approval", "actor": "hod", "depends_on": ["s2"]},
+    {"id": "s4", "action": "notify_requester", "actor": "system", "depends_on": ["s3"]}]}
+
+
+def test_lab_booking_valid_workflow_passes():
+    assert verify(Workflow(**LAB_GOOD)).valid
+
+
+def test_lab_booking_hod_before_availability_is_rejected():
+    bad = {"service": "lab_booking", "steps": [
+        {"id": "s1", "action": "submit_form", "actor": "faculty", "inputs": ["lab_booking_form", "requested_slot"]},
+        {"id": "s2", "action": "request_approval", "actor": "hod", "depends_on": ["s1"]},
+        {"id": "s3", "action": "confirm_availability", "actor": "lab_incharge", "depends_on": ["s2"]}]}
+    assert rules_hit(bad) == {"LB-01"}
+
+
+def test_lab_booking_wrong_actor_and_missing_input_are_caught():
+    bad = {"service": "lab_booking", "steps": [
+        {"id": "s1", "action": "submit_form", "actor": "student", "inputs": ["lab_booking_form"]},
+        {"id": "s2", "action": "confirm_availability", "actor": "office", "depends_on": ["s1"]},
+        {"id": "s3", "action": "request_approval", "actor": "hod", "depends_on": ["s2"]}]}
+    assert rules_hit(bad) == {"LB-03", "LB-04", "LB-05"}
+
+
+def test_lab_booking_without_hod_approval_is_rejected():
+    bad = {"service": "lab_booking", "steps": LAB_GOOD["steps"][:2]}
+    assert rules_hit(bad) == {"LB-02"}

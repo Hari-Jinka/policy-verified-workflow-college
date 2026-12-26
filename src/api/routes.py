@@ -19,6 +19,7 @@ CHECK_LABEL = {
     "approval_order": "Approval order",
     "action_before": "Step order",
     "required_inputs": "Required documents",
+    "action_actor": "Responsible roles",
 }
 
 
