@@ -1,45 +1,60 @@
-"""Fill the database with DEMO requests so the officer console has something to show.
-Run: python -m src.storage.seed        (uses DB_PATH, default data/app.db). Names are made up."""
+"""Fill the database with DEMO accounts and requests so every screen has something to show.
+Run: python -m src.storage.seed        (uses DATABASE_URL, or DB_PATH for SQLite). Names are made up.
+
+Every demo account gets the password in DEMO_PASSWORD (default: demo12345). NEVER run this on a real deployment."""
 import json
+import os
 
 from src.generator.samples import DRAFT, FIXED
-from src.storage import db
+from src.storage import db, flow, policies, users
 
-DEMO = [  # (requester, service, text, final status, reason)
-    ("Student A", "makeup_exam", "I missed my internal exam because I was unwell. How do I apply for a make-up exam?", "referred", "still invalid after 3 rounds"),
-    ("Student B", "bonafide", "I need a bonafide certificate for a bank loan.", "referred", "no rules defined for service 'bonafide'"),
-    ("Student C", "leave", "I need leave for three days for a family function.", "referred", "no rules defined for service 'leave'"),
-    ("Student D", "makeup_exam", "Please help me apply for a make-up exam, I had fever.", "released", ""),
-    ("Student E", "makeup_exam", "How do I get a make-up for the lab internal I missed?", "released", ""),
-    ("Student F", "hostel_change", "I want to change my hostel room.", "queued", ""),
+DEMO_USERS = [  # username, name, role
+    ("student1", "Student A", "student"), ("student2", "Student B", "student"),
+    ("faculty1", "Dr. Faculty", "faculty"), ("office1", "Office Clerk", "office"),
+    ("advisor1", "Class Advisor", "class_advisor"), ("hod1", "HOD CSE", "hod"), ("dean1", "Dean Academics", "dean"),
+    ("warden1", "Hostel Warden", "warden"), ("lab1", "Lab In-charge", "lab_incharge"), ("admin1", "Demo Admin", "admin"),
 ]
 
 
 class _R:  # minimal stand-in for orchestrator.Round
     def __init__(self, n, raw, wf, violations):
-        self.n, self.raw, self.violations = n, raw, violations
-        self.workflow = wf
+        self.n, self.raw, self.violations, self.workflow = n, raw, violations, wf
 
 
 def main():
     from src.verifier.engine import verify
     from src.verifier.models import Workflow
+    password = os.getenv("DEMO_PASSWORD", "demo12345")
+    policies.sync_from_yaml()
+    ids = {}
+    for username, name, role in DEMO_USERS:
+        try:
+            ids[username] = users.create_user(username, name, role, password)["id"]
+        except ValueError:  # already there
+            ids[username] = next(u["id"] for u in users.list_users() if u["username"] == username)
     bad, good = Workflow(**DRAFT), Workflow(**FIXED)
     bad_v = verify(bad).violations
-    for who, svc, text, status, reason in DEMO:
-        rid = db.create_request(text, svc, who)
-        if status == "queued":
-            continue
-        if status == "released":
-            db.add_round(rid, _R(1, json.dumps(DRAFT), bad, bad_v))
-            db.add_round(rid, _R(2, json.dumps(FIXED), good, []))
-            db.finish(rid, "released", good.model_dump(), "", 2, service=svc)
-        else:
-            for n in (1, 2, 3):
-                if svc == "makeup_exam":
-                    db.add_round(rid, _R(n, json.dumps(DRAFT), bad, bad_v))
-            db.finish(rid, "referred", None, reason, 3 if svc == "makeup_exam" else 0, service=svc)
-    print(f"Seeded {len(DEMO)} demo requests into {db.db_path()}")
+
+    def released(who, name, text):
+        rid = db.create_request(text, "makeup_exam", name, ids[who])
+        db.add_round(rid, _R(1, json.dumps(DRAFT), bad, bad_v))
+        db.add_round(rid, _R(2, json.dumps(FIXED), good, []))
+        db.finish(rid, "released", good.model_dump(), "", 2, service="makeup_exam", policy_version=1)
+        flow.activate(rid, good.model_dump())
+        return rid
+
+    def referred(who, name, text, svc, reason, rounds=0):
+        rid = db.create_request(text, svc, name, ids[who])
+        for n in range(1, rounds + 1):
+            db.add_round(rid, _R(n, json.dumps(DRAFT), bad, bad_v))
+        db.finish(rid, "referred", None, reason, rounds, service=svc)
+
+    released("student1", "Student A", "I missed my internal exam because I was unwell. How do I apply for a make-up exam?")
+    released("student2", "Student B", "Please help me apply for a make-up exam, I had fever.")
+    referred("student1", "Student A", "I need a bonafide certificate for a bank loan.", "bonafide", "no rules defined for service 'bonafide'")
+    referred("student2", "Student B", "I need leave for three days for a family function.", "leave", "no rules defined for service 'leave'")
+    referred("student2", "Student B", "How do I get a make-up for the lab internal I missed?", "makeup_exam", "still invalid after 3 rounds", 3)
+    print(f"Seeded demo users ({len(DEMO_USERS)}, password '{password}') and 5 requests into {db.db_path()}")
 
 
 if __name__ == "__main__":

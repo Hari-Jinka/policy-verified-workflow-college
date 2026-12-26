@@ -12,7 +12,7 @@ def use_example(text):
 
 def render(show_banner):
     cfg = ui.config()
-    name = (st.session_state.get("student_name") or "Student").strip() or "Student"
+    name = ui.user()["name"]
     ui.topbar("Policy-Verified AI Workflow Generation", f"for College Administrative Services · {cfg['app_name']}", name)
     if show_banner:
         st.markdown(f'<div class="pv-banner"><div style="font-size:2.6rem">🎓</div><div><h2>Welcome, {ui.esc(name)}!</h2>'
@@ -44,7 +44,7 @@ def render(show_banner):
             st.warning("Please write at least 10 characters.")
         else:
             try:
-                sub = ui.post("/requests", {"text": text, "requester": name})
+                sub = ui.post("/requests", {"text": text})
                 if ui.is_error(sub):
                     st.error(sub["error"]["message"])
                 else:

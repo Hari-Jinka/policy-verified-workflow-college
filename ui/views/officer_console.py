@@ -6,15 +6,15 @@ import uikit as ui
 
 BUCKETS = {"Referred": "referred", "Pending": "pending", "Verified": "verified", "Resolved": "resolved", "All": "all"}
 
-ui.topbar("Officer Review Console", "Requests that need a human decision", "Officer")
+ui.topbar("Review Console", "Requests that need a human decision", ui.user()["name"])
 
 try:
-    stats = ui.get("/stats", officer=True)
+    stats = ui.get("/stats")
 except httpx.HTTPError:
     st.error("Cannot reach the server. Check that the API is running.")
     st.stop()
 if ui.is_error(stats):
-    st.error(stats["error"]["message"] + ". Enter the officer key in the sidebar (Officer access).")
+    st.error(stats["error"]["message"])
     st.stop()
 
 c = st.columns(4)
@@ -28,7 +28,7 @@ with left:
     st.markdown("#### Requests")
     view = st.segmented_control("Show", list(BUCKETS), default="Referred", label_visibility="collapsed")
     q = st.text_input("Search", placeholder="Search by request ID or name…", label_visibility="collapsed")
-    rows = ui.get("/requests", officer=True, bucket=BUCKETS[view or "Referred"], **({"q": q} if q else {}))
+    rows = ui.get("/requests", bucket=BUCKETS[view or "Referred"], **({"q": q} if q else {}))
     if not rows:
         st.info("Nothing here.")
         st.stop()
@@ -88,10 +88,10 @@ with right:
         elif res["status"] in ("referred", "failed"):
             note = st.text_input("Officer note (required)", key=f"note_{rid}", max_chars=500)
             can_release = bool(t["rounds"])
-            body = {"note": note, "officer": "Officer"}
+            body = {"note": note}
 
             def act(kind):
-                out = ui.post(f"/requests/{rid}/{kind}", body, officer=True)
+                out = ui.post(f"/requests/{rid}/{kind}", body)
                 if ui.is_error(out):
                     st.error(out["error"]["message"])
                 else:

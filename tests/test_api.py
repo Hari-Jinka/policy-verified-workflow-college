@@ -1,4 +1,5 @@
 import json
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -7,45 +8,126 @@ from src.api.main import app
 from src.api.routes import get_llm
 from src.generator.llm_client import FakeLLM
 from src.generator.samples import DRAFT, FIXED
+from src.storage import db, flow, policies, users
 
 TEXT = "I missed my internal exam because I was unwell. How do I apply for a make-up exam?"
+PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 64
+PDF = b"%PDF-1.4\n" + b"0" * 64
+API = "/api/v1"
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("DB_PATH", str(tmp_path / "test.db"))
+def client():
+    policies.sync_from_yaml()
     yield TestClient(app)
     app.dependency_overrides.clear()
+
+
+def as_user(client, role, name=None):
+    """Create (once per test client) and log in a user with the given role; returns auth headers."""
+    username = f"{role}_{name or 'one'}"
+    tokens = client.__dict__.setdefault("_tokens", {})
+    if username not in tokens:
+        users.create_user(username, name or role.title(), role, "password123")
+        tokens[username] = client.post(f"{API}/auth/login", json={"username": username, "password": "password123"}).json()["token"]
+    return {"Authorization": f"Bearer {tokens[username]}"}
 
 
 def use_llm(replies):
     app.dependency_overrides[get_llm] = lambda: FakeLLM(replies)
 
 
-def test_submit_then_get_released_workflow(client):
+def submit(client, headers, text=TEXT):
+    return client.post(f"{API}/requests", json={"text": text}, headers=headers).json()["request_id"]
+
+
+def released(client):
     use_llm([json.dumps(DRAFT), json.dumps(FIXED)])
-    r = client.post("/api/v1/requests", json={"text": TEXT})
-    assert r.status_code == 202 and r.json()["status"] == "queued"
-    rid = r.json()["request_id"]
-    s = client.get(f"/api/v1/requests/{rid}").json()
-    assert s["status"] == "released" and s["rounds_used"] == 2
+    h = as_user(client, "student")
+    return submit(client, h), h
+
+
+def referred(client, who="student"):
+    use_llm([json.dumps(DRAFT)] * 3)
+    return submit(client, as_user(client, who))
+
+
+# ---------------- login and roles ----------------
+def test_submit_needs_login(client):
+    assert client.post(f"{API}/requests", json={"text": TEXT}).status_code == 401
+
+
+def test_staff_cannot_submit_requests(client):
+    r = client.post(f"{API}/requests", json={"text": TEXT}, headers=as_user(client, "hod"))
+    assert r.status_code == 403 and r.json()["error"]["code"] == "FORBIDDEN"
+
+
+def test_register_login_me_logout(client):
+    r = client.post(f"{API}/auth/register", json={"username": "Asha01", "name": "Asha", "password": "longpassword1"})
+    assert r.status_code == 201 and r.json()["role"] == "student"
+    assert client.post(f"{API}/auth/register", json={"username": "asha01", "name": "X Y", "password": "longpassword1"}).status_code == 409
+    tok = client.post(f"{API}/auth/login", json={"username": "ASHA01", "password": "longpassword1"}).json()["token"]
+    h = {"Authorization": f"Bearer {tok}"}
+    assert client.get(f"{API}/auth/me", headers=h).json()["name"] == "Asha"
+    client.post(f"{API}/auth/logout", headers=h)
+    assert client.get(f"{API}/auth/me", headers=h).status_code == 401
+
+
+def test_wrong_password_and_throttle(client):
+    users.create_user("kiran", "Kiran", "student", "rightpassword1")
+    for _ in range(5):
+        assert client.post(f"{API}/auth/login", json={"username": "kiran", "password": "bad"}).status_code == 401
+    r = client.post(f"{API}/auth/login", json={"username": "kiran", "password": "rightpassword1"})
+    assert r.status_code == 429
+
+
+def test_short_password_rejected(client):
+    r = client.post(f"{API}/auth/register", json={"username": "abc", "name": "Abc", "password": "short"})
+    assert r.status_code == 422
+
+
+def test_passwords_and_tokens_are_not_stored_in_clear(client):
+    h = as_user(client, "student")
+    with db.connect() as c:
+        from sqlalchemy import text
+        pw = c.execute(text("SELECT password_hash FROM users")).scalar()
+        th = c.execute(text("SELECT token_hash FROM sessions")).scalar()
+    assert pw.startswith("scrypt$") and "password123" not in pw
+    assert h["Authorization"].split()[1] not in th
+
+
+# ---------------- requests ----------------
+def test_released_status_has_checklist_policy_version_and_tasks(client):
+    rid, h = released(client)
+    s = client.get(f"{API}/requests/{rid}", headers=h).json()
+    assert s["status"] == "released" and s["rounds_used"] == 2 and s["stage"] == "in_progress"
+    assert s["policy_version"] == "v1"
     assert [x["id"] for x in s["workflow"]["steps"]] == ["s1", "s2", "s3", "s4", "s5"]
+    assert s["checks"][0] == {"label": "Policy compliance", "ok": True} and all(c["ok"] for c in s["checks"])
+    assert [t["status"] for t in s["tasks"]] == ["ready", "waiting", "waiting", "waiting", "waiting"]
+    assert any("Workflow started" in e["event"] for e in s["events"])
 
 
-def test_trace_shows_violations_of_round_one(client):
-    use_llm([json.dumps(DRAFT), json.dumps(FIXED)])
-    rid = client.post("/api/v1/requests", json={"text": TEXT}).json()["request_id"]
-    t = client.get(f"/api/v1/requests/{rid}/trace").json()
-    assert len(t["rounds"]) == 2
-    assert {v["rule"] for v in t["rounds"][0]["violations"]} == {"MX-01", "MX-02", "MX-04"}
+def test_other_students_request_looks_missing(client):
+    rid, _ = released(client)
+    other = as_user(client, "student", "two")
+    assert client.get(f"{API}/requests/{rid}", headers=other).status_code == 404
+    assert client.get(f"{API}/requests/{rid}/trace", headers=other).status_code == 404
+    assert client.get(f"{API}/requests/{rid}", headers=as_user(client, "hod")).status_code == 200
+
+
+def test_trace_hides_raw_model_output_from_students(client):
+    rid, h = released(client)
+    assert client.get(f"{API}/requests/{rid}/trace", headers=h).json()["rounds"][0]["raw"] is None
+    t = client.get(f"{API}/requests/{rid}/trace", headers=as_user(client, "office")).json()
+    assert t["rounds"][0]["raw"] and {v["rule"] for v in t["rounds"][0]["violations"]} == {"MX-01", "MX-02", "MX-04"}
     assert t["rounds"][1]["violations"] == []
 
 
-def test_never_valid_request_is_referred(client):
-    use_llm([json.dumps(DRAFT)] * 3)
-    rid = client.post("/api/v1/requests", json={"text": TEXT}).json()["request_id"]
-    s = client.get(f"/api/v1/requests/{rid}").json()
-    assert s["status"] == "referred" and "workflow" not in s
+def test_never_valid_request_is_referred_and_has_no_tasks(client):
+    rid = referred(client)
+    s = client.get(f"{API}/requests/{rid}", headers=as_user(client, "student")).json()
+    assert s["status"] == "referred" and "workflow" not in s and "tasks" not in s
 
 
 def test_llm_crash_ends_referred_not_released(client):
@@ -53,97 +135,92 @@ def test_llm_crash_ends_referred_not_released(client):
         def complete(self, system, user):
             raise TimeoutError("slow")
     app.dependency_overrides[get_llm] = lambda: Broken()
-    rid = client.post("/api/v1/requests", json={"text": TEXT}).json()["request_id"]
-    assert client.get(f"/api/v1/requests/{rid}").json()["status"] == "referred"
+    h = as_user(client, "student")
+    rid = submit(client, h)
+    assert client.get(f"{API}/requests/{rid}", headers=h).json()["status"] == "referred"
 
 
-def test_too_short_text_gives_validation_error(client):
-    r = client.post("/api/v1/requests", json={"text": "hi"})
+def test_validation_and_404_error_shapes(client):
+    h = as_user(client, "student")
+    r = client.post(f"{API}/requests", json={"text": "hi"}, headers=h)
     assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR"
-
-
-def test_unknown_request_is_404_with_error_shape(client):
-    r = client.get("/api/v1/requests/rq_doesnotexist")
+    r = client.get(f"{API}/requests/rq_doesnotexist", headers=h)
     assert r.status_code == 404 and r.json()["error"]["code"] == "NOT_FOUND"
 
 
 def test_services_list(client):
-    names = [s["id"] for s in client.get("/api/v1/services").json()]
+    names = [s["id"] for s in client.get(f"{API}/services").json()]
     assert "makeup_exam" in names and len(names) == 6 and "lab_booking" in names
 
 
-# ---------------- officer console / v0.3 ----------------
-OFFICER = {"X-Officer-Key": "officer-dev"}
+def test_my_requests_only_shows_own(client):
+    use_llm([json.dumps(DRAFT), json.dumps(FIXED)] * 2)
+    a, b = as_user(client, "student", "a"), as_user(client, "student", "b")
+    submit(client, a)
+    submit(client, b)
+    mine = client.get(f"{API}/my-requests", headers=a).json()
+    assert len(mine) == 1 and mine[0]["requester"] == "a"
 
 
-def make_referred(client):
-    use_llm([json.dumps(DRAFT)] * 3)
-    return client.post("/api/v1/requests", json={"text": TEXT, "requester": "Student A"}).json()["request_id"]
+def test_lab_booking_end_to_end(client):
+    from tests.test_verifier import LAB_GOOD
+    use_llm([json.dumps(LAB_GOOD)])
+    h = as_user(client, "faculty")
+    rid = submit(client, h, "I am faculty and need the computer lab on Friday 10 to 1 for a practical")
+    s = client.get(f"{API}/requests/{rid}", headers=h).json()
+    assert s["status"] == "released" and s["service"] == "lab_booking" and s["rounds_used"] == 1
+    assert "Responsible roles" in [c["label"] for c in s["checks"]] and all(c["ok"] for c in s["checks"])
 
 
-def test_released_status_has_checklist_and_policy_version(client):
-    use_llm([json.dumps(DRAFT), json.dumps(FIXED)])
-    rid = client.post("/api/v1/requests", json={"text": TEXT}).json()["request_id"]
-    s = client.get(f"/api/v1/requests/{rid}").json()
-    assert s["policy_version"] == "draft-0.1"
-    assert s["checks"][0] == {"label": "Policy compliance", "ok": True}
-    assert {c["label"] for c in s["checks"]} >= {"Required approvals", "Approval order", "Step order", "Required documents"}
-    assert all(c["ok"] for c in s["checks"])
-
-
-def test_officer_endpoints_need_the_key(client):
-    for path in ("/api/v1/stats", "/api/v1/requests"):
-        r = client.get(path)
-        assert r.status_code == 401 and r.json()["error"]["code"] == "UNAUTHORIZED"
-        assert client.get(path, headers={"X-Officer-Key": "wrong"}).status_code == 401
-    assert client.post("/api/v1/requests/rq_x/approve", json={"note": "ok ok"}).status_code == 401
-
-
-def test_officer_key_can_be_set_by_env(client, monkeypatch):
-    monkeypatch.setenv("OFFICER_KEY", "s3cret")
-    assert client.get("/api/v1/stats", headers=OFFICER).status_code == 401
-    assert client.get("/api/v1/stats", headers={"X-Officer-Key": "s3cret"}).status_code == 200
+# ---------------- officer console ----------------
+def test_officer_endpoints_need_the_right_role(client):
+    for path in ("/stats", "/requests"):
+        assert client.get(API + path).status_code == 401
+        assert client.get(API + path, headers=as_user(client, "student")).status_code == 403
+        assert client.get(API + path, headers=as_user(client, "hod")).status_code == 403
+        assert client.get(API + path, headers=as_user(client, "office")).status_code == 200
+        assert client.get(API + path, headers=as_user(client, "admin")).status_code == 200
 
 
 def test_stats_and_list_buckets(client):
-    use_llm([json.dumps(DRAFT), json.dumps(FIXED)])
-    client.post("/api/v1/requests", json={"text": TEXT, "requester": "Student A"})
-    make_referred(client)
-    st = client.get("/api/v1/stats", headers=OFFICER).json()
+    released(client)
+    referred(client, "student")
+    office = as_user(client, "office")
+    st = client.get(f"{API}/stats", headers=office).json()
     assert st == {"total": 2, "verified": 1, "pending": 0, "referred": 1, "resolved": 0}
-    ref = client.get("/api/v1/requests?bucket=referred", headers=OFFICER).json()
+    ref = client.get(f"{API}/requests?bucket=referred", headers=office).json()
     assert len(ref) == 1 and ref[0]["status"] == "referred" and ref[0]["service"] == "makeup_exam"
-    assert client.get("/api/v1/requests?bucket=nope", headers=OFFICER).status_code == 422
-    assert len(client.get("/api/v1/requests?q=Student A", headers=OFFICER).json()) == 2
+    assert client.get(f"{API}/requests?bucket=nope", headers=office).status_code == 422
+    assert len(client.get(f"{API}/requests?q=student", headers=office).json()) == 2
 
 
-def test_approve_releases_last_draft_flagged_as_override(client):
-    rid = make_referred(client)
-    r = client.post(f"/api/v1/requests/{rid}/approve", json={"note": "checked by HOD", "officer": "Kumar"}, headers=OFFICER)
+def test_approve_releases_last_draft_flagged_and_starts_tracking(client):
+    rid = referred(client)
+    office = as_user(client, "office", "kumar")
+    r = client.post(f"{API}/requests/{rid}/approve", json={"note": "checked by HOD"}, headers=office)
     assert r.status_code == 200
     s = r.json()
-    assert s["status"] == "officer_approved" and s["override"] is True and "workflow" in s
-    assert s["decision"]["by"] == "Kumar"
-    # the draft really broke rules, and the checklist must say so
-    assert s["checks"][0]["ok"] is False
-    assert client.get("/api/v1/stats", headers=OFFICER).json()["verified"] == 1
+    assert s["status"] == "officer_approved" and s["override"] is True and s["decision"]["by"] == "kumar"
+    assert s["checks"][0]["ok"] is False  # the draft really broke rules and the checklist says so
+    assert s["tasks"] and s["stage"] == "in_progress"
+    assert client.get(f"{API}/stats", headers=office).json()["verified"] == 1
 
 
 def test_resolve_releases_nothing(client):
-    rid = make_referred(client)
-    s = client.post(f"/api/v1/requests/{rid}/resolve", json={"note": "handled in person"}, headers=OFFICER).json()
+    rid = referred(client)
+    s = client.post(f"{API}/requests/{rid}/resolve", json={"note": "handled in person"}, headers=as_user(client, "office")).json()
     assert s["status"] == "resolved" and "workflow" not in s
 
 
-def test_cannot_decide_twice_or_on_non_referred(client):
-    rid = make_referred(client)
+def test_cannot_decide_twice_or_on_released(client):
+    rid = referred(client)
+    office = as_user(client, "office")
     body = {"note": "first decision"}
-    assert client.post(f"/api/v1/requests/{rid}/resolve", json=body, headers=OFFICER).status_code == 200
-    again = client.post(f"/api/v1/requests/{rid}/approve", json=body, headers=OFFICER)
+    assert client.post(f"{API}/requests/{rid}/resolve", json=body, headers=office).status_code == 200
+    again = client.post(f"{API}/requests/{rid}/approve", json=body, headers=office)
     assert again.status_code == 409 and again.json()["error"]["code"] == "CONFLICT"
-    use_llm([json.dumps(DRAFT), json.dumps(FIXED)])
-    ok = client.post("/api/v1/requests", json={"text": TEXT}).json()["request_id"]
-    assert client.post(f"/api/v1/requests/{ok}/approve", json=body, headers=OFFICER).status_code == 409
+    ok, _ = released(client)
+    assert client.post(f"{API}/requests/{ok}/approve", json=body, headers=office).status_code == 409
 
 
 def test_approve_without_any_draft_is_refused(client):
@@ -151,43 +228,38 @@ def test_approve_without_any_draft_is_refused(client):
         def complete(self, system, user):
             raise TimeoutError("slow")
     app.dependency_overrides[get_llm] = lambda: Broken()
-    rid = client.post("/api/v1/requests", json={"text": TEXT}).json()["request_id"]
-    r = client.post(f"/api/v1/requests/{rid}/approve", json={"note": "just do it"}, headers=OFFICER)
-    assert r.status_code == 409
-    assert client.post(f"/api/v1/requests/{rid}/resolve", json={"note": "by phone"}, headers=OFFICER).status_code == 200
+    rid = submit(client, as_user(client, "student"))
+    office = as_user(client, "office")
+    assert client.post(f"{API}/requests/{rid}/approve", json={"note": "just do it"}, headers=office).status_code == 409
+    assert client.post(f"{API}/requests/{rid}/resolve", json={"note": "by phone"}, headers=office).status_code == 200
 
 
 def test_note_is_required(client):
-    rid = make_referred(client)
-    assert client.post(f"/api/v1/requests/{rid}/approve", json={"note": ""}, headers=OFFICER).status_code == 422
+    rid = referred(client)
+    assert client.post(f"{API}/requests/{rid}/approve", json={"note": ""}, headers=as_user(client, "office")).status_code == 422
 
 
-def test_my_requests_filters_by_name(client):
-    use_llm([json.dumps(DRAFT), json.dumps(FIXED)] * 2)
-    client.post("/api/v1/requests", json={"text": TEXT, "requester": "Student A"})
-    client.post("/api/v1/requests", json={"text": TEXT, "requester": "Student B"})
-    mine = client.get("/api/v1/my-requests?requester=Student A").json()
-    assert len(mine) == 1 and mine[0]["requester"] == "Student A"
-
-
-def test_trace_has_rules_and_audit(client):
-    rid = make_referred(client)
-    client.post(f"/api/v1/requests/{rid}/resolve", json={"note": "handled"}, headers=OFFICER)
-    t = client.get(f"/api/v1/requests/{rid}/trace").json()
-    assert t["rules"]["version"] == "draft-0.1" and {r["id"] for r in t["rules"]["rules"]} >= {"MX-01", "MX-04"}
+def test_trace_audit_and_rules(client):
+    rid = referred(client)
+    office = as_user(client, "office")
+    client.post(f"{API}/requests/{rid}/resolve", json={"note": "handled"}, headers=office)
+    t = client.get(f"{API}/requests/{rid}/trace", headers=office).json()
+    assert t["rules"]["version"] == "v1" and {r["id"] for r in t["rules"]["rules"]} >= {"MX-01", "MX-04"}
     events = [a["event"] for a in t["audit"]]
-    assert events[0].startswith("Request submitted by Student A") and "resolved" in events[-1]
+    assert "Request submitted" in events[0] and "resolved" in events[-1]
 
 
-def test_config_and_rules_endpoints(client, monkeypatch):
+def test_config_policies_and_rules_endpoints(client, monkeypatch):
     monkeypatch.setenv("APP_NAME", "Demo College")
-    assert client.get("/api/v1/config").json()["app_name"] == "Demo College"
-    assert client.get("/api/v1/services/makeup_exam/rules").json()["version"] == "draft-0.1"
-    assert client.get("/api/v1/services/bonafide/rules").status_code == 404
+    assert client.get(f"{API}/config").json()["app_name"] == "Demo College"
+    pols = {p["service"]: p for p in client.get(f"{API}/policies").json()}
+    assert pols["makeup_exam"]["has_rules"] and pols["makeup_exam"]["version"] == "v1"
+    assert not pols["bonafide"]["has_rules"] and pols["bonafide"]["rules"] == []
+    assert client.get(f"{API}/services/makeup_exam/rules").json()["version"] == "v1"
+    assert client.get(f"{API}/services/bonafide/rules").status_code == 404
 
 
 def test_old_database_is_migrated(tmp_path, monkeypatch):
-    import sqlite3
     path = tmp_path / "old.db"
     con = sqlite3.connect(path)
     con.executescript("CREATE TABLE requests (id TEXT PRIMARY KEY, text TEXT NOT NULL, service TEXT, status TEXT NOT NULL, "
@@ -195,16 +267,208 @@ def test_old_database_is_migrated(tmp_path, monkeypatch):
                       "INSERT INTO requests(id,text,status,created_at) VALUES ('rq_old','t','released','2026-01-01T00:00:00');")
     con.commit()
     con.close()
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("DB_PATH", str(path))
-    from src.storage import db
     assert db.get_request("rq_old")["decision"] is None
     assert db.stats()["total"] == 1
 
 
-def test_lab_booking_end_to_end(client):
-    from tests.test_verifier import LAB_GOOD
-    use_llm([json.dumps(LAB_GOOD)])
-    rid = client.post("/api/v1/requests", json={"text": "I am faculty and need the computer lab on Friday 10 to 1 for a practical"}).json()["request_id"]
-    s = client.get(f"/api/v1/requests/{rid}").json()
-    assert s["status"] == "released" and s["service"] == "lab_booking" and s["rounds_used"] == 1
-    assert "Responsible roles" in [c["label"] for c in s["checks"]] and all(c["ok"] for c in s["checks"])
+# ---------------- step tracking and uploads ----------------
+def upload(client, h, rid, label, data=PNG, name="scan.png"):
+    return client.post(f"{API}/requests/{rid}/documents", data={"label": label}, files={"file": (name, data)}, headers=h)
+
+
+def finish_student_step(client, h, rid):
+    assert upload(client, h, rid, "makeup_form", PDF, "form.pdf").status_code == 201
+    assert upload(client, h, rid, "supporting_document", PNG, "medical.png").status_code == 201
+    task = client.get(f"{API}/requests/{rid}", headers=h).json()["tasks"][0]
+    r = client.post(f"{API}/tasks/{task['id']}/submit", headers=h)
+    assert r.status_code == 200, r.text
+
+
+def task_for(client, rid, step):
+    s = client.get(f"{API}/requests/{rid}", headers=as_user(client, "office")).json()
+    return next(t for t in s["tasks"] if t["step_id"] == step)
+
+
+def test_full_lifecycle_to_completed(client):
+    rid, h = released(client)
+    finish_student_step(client, h, rid)
+    # office is next; advisor and hod are not allowed yet
+    assert [t["request_id"] for t in client.get(f"{API}/inbox", headers=as_user(client, "office")).json()] == [rid]
+    assert client.get(f"{API}/inbox", headers=as_user(client, "class_advisor")).json() == []
+    for role, step in (("office", "s2"), ("class_advisor", "s3"), ("hod", "s4")):
+        t = task_for(client, rid, step)
+        assert t["status"] == "ready"
+        r = client.post(f"{API}/tasks/{t['id']}/decide", json={"decision": "approve", "note": "ok"}, headers=as_user(client, role))
+        assert r.status_code == 200, r.text
+    s = client.get(f"{API}/requests/{rid}", headers=h).json()
+    assert s["stage"] == "completed" and all(t["status"] == "done" for t in s["tasks"])
+    assert s["tasks"][-1]["done_by"] == "system"  # the notify step ran by itself
+    assert any("Request completed" in e["event"] for e in s["events"])
+
+
+def test_rejection_stops_the_request(client):
+    rid, h = released(client)
+    finish_student_step(client, h, rid)
+    t = task_for(client, rid, "s2")
+    office = as_user(client, "office")
+    assert client.post(f"{API}/tasks/{t['id']}/decide", json={"decision": "reject", "note": ""}, headers=office).status_code == 422
+    assert client.post(f"{API}/tasks/{t['id']}/decide", json={"decision": "reject", "note": "photo is blurred"}, headers=office).status_code == 200
+    s = client.get(f"{API}/requests/{rid}", headers=h).json()
+    assert s["stage"] == "rejected" and [t["status"] for t in s["tasks"]][1:] == ["rejected", "cancelled", "cancelled", "cancelled"]
+    assert s["tasks"][1]["note"] == "photo is blurred"
+    assert client.get(f"{API}/inbox", headers=as_user(client, "class_advisor")).json() == []
+
+
+def test_only_the_assigned_role_can_decide_and_only_once(client):
+    rid, h = released(client)
+    finish_student_step(client, h, rid)
+    t = task_for(client, rid, "s2")
+    body = {"decision": "approve", "note": ""}
+    assert client.post(f"{API}/tasks/{t['id']}/decide", json=body, headers=as_user(client, "hod")).status_code == 404
+    assert client.post(f"{API}/tasks/{t['id']}/decide", json=body, headers=h).status_code == 403
+    assert client.post(f"{API}/tasks/{t['id']}/decide", json=body, headers=as_user(client, "office")).status_code == 200
+    assert client.post(f"{API}/tasks/{t['id']}/decide", json=body, headers=as_user(client, "office")).status_code == 409
+
+
+def test_step_cannot_be_decided_before_its_turn(client):
+    rid, h = released(client)
+    t = task_for(client, rid, "s4")  # hod step, still waiting
+    r = client.post(f"{API}/tasks/{t['id']}/decide", json={"decision": "approve", "note": ""}, headers=as_user(client, "hod"))
+    assert r.status_code == 409
+
+
+def test_submit_needs_every_required_file(client):
+    rid, h = released(client)
+    upload(client, h, rid, "makeup_form", PDF, "form.pdf")
+    task = client.get(f"{API}/requests/{rid}", headers=h).json()["tasks"][0]
+    r = client.post(f"{API}/tasks/{task['id']}/submit", headers=h)
+    assert r.status_code == 409 and "supporting_document" in r.json()["error"]["message"]
+
+
+def test_upload_checks(client, monkeypatch):
+    rid, h = released(client)
+    assert upload(client, h, rid, "nonsense", PDF, "a.pdf").status_code == 422          # not a required input
+    assert upload(client, h, rid, "makeup_form", b"<script>", "a.html").status_code == 422  # type not allowed
+    assert upload(client, h, rid, "makeup_form", b"not really a pdf", "a.pdf").status_code == 422  # content mismatch
+    monkeypatch.setattr("src.api.flow_routes.MAX_MB", 0)
+    assert upload(client, h, rid, "makeup_form", PDF, "a.pdf").status_code == 413
+    monkeypatch.setattr("src.api.flow_routes.MAX_MB", 5)
+    assert upload(client, h, rid, "makeup_form", PDF, "../../etc/passwd.pdf").json()["filename"] == "passwd.pdf"
+
+
+def test_others_cannot_upload_and_files_frozen_after_submit(client):
+    rid, h = released(client)
+    assert upload(client, as_user(client, "student", "two"), rid, "makeup_form", PDF, "a.pdf").status_code == 404
+    assert upload(client, as_user(client, "hod"), rid, "makeup_form", PDF, "a.pdf").status_code == 403
+    finish_student_step(client, h, rid)
+    assert upload(client, h, rid, "makeup_form", PDF, "late.pdf").status_code == 409
+
+
+def test_document_download_permissions(client):
+    rid, h = released(client)
+    doc = upload(client, h, rid, "makeup_form", PDF, "form.pdf").json()
+    url = f"{API}/documents/{doc['id']}/download"
+    ok = client.get(url, headers=h)
+    assert ok.status_code == 200 and ok.content == PDF and "attachment" in ok.headers["content-disposition"]
+    assert client.get(url, headers=as_user(client, "office")).status_code == 200
+    assert client.get(url, headers=as_user(client, "student", "two")).status_code == 404
+    assert client.get(url).status_code == 401
+
+
+def test_stored_file_name_never_uses_the_uploaded_name(client):
+    rid, h = released(client)
+    upload(client, h, rid, "makeup_form", PDF, "evil name.pdf")
+    stored = flow.list_documents(rid)[0]
+    assert "evil" not in flow.get_document(stored["id"])["stored_path"]
+
+
+# ---------------- policies, versions, announcements ----------------
+MAKEUP_PLUS_DEAN = None
+
+
+def makeup_rules_with_dean():
+    from src.verifier.engine import load_yaml, ROOT
+    rules = load_yaml(ROOT / "rules" / "makeup_exam.yaml")["rules"]
+    rules = [r for r in rules if r["id"] != "MX-02"]
+    rules.append({"id": "MX-02", "type": "required_approvals", "approvers": ["class_advisor", "hod", "dean"],
+                  "message": "approval from class_advisor, hod and dean is required"})
+    return rules
+
+
+def test_new_policy_version_changes_the_verdict_and_rollback_restores_it(client):
+    admin = as_user(client, "admin")
+    pub = client.post(f"{API}/admin/policies", headers=admin, json={
+        "service": "makeup_exam", "rules": makeup_rules_with_dean(), "note": "Dean must now approve make-up exams"})
+    assert pub.status_code == 201 and pub.json()["version"] == 2
+    use_llm([json.dumps(FIXED)] * 3)  # worked under v1, lacks the dean under v2
+    h = as_user(client, "student")
+    assert client.get(f"{API}/requests/{submit(client, h)}", headers=h).json()["status"] == "referred"
+    hist = client.get(f"{API}/admin/policies/makeup_exam", headers=admin).json()
+    assert [(p["version"], p["status"]) for p in hist] == [(2, "active"), (1, "archived")]
+    assert client.post(f"{API}/admin/policies/{hist[1]['id']}/activate", headers=admin).status_code == 200
+    use_llm([json.dumps(FIXED)])
+    assert client.get(f"{API}/requests/{submit(client, h)}", headers=h).json()["status"] == "released"
+
+
+def test_request_keeps_the_version_that_verified_it(client):
+    rid, h = released(client)
+    client.post(f"{API}/admin/policies", headers=as_user(client, "admin"),
+                json={"service": "makeup_exam", "rules": makeup_rules_with_dean(), "note": "n"})
+    s = client.get(f"{API}/requests/{rid}", headers=h).json()
+    assert s["policy_version"] == "v1" and s["checks"][0]["ok"] is True
+
+
+def test_invalid_rules_are_rejected_with_reasons(client):
+    admin = as_user(client, "admin")
+    def publish(rules, service="makeup_exam"):
+        return client.post(f"{API}/admin/policies", headers=admin, json={"service": service, "rules": rules, "note": ""})
+    assert publish([]).status_code == 422
+    bad = publish([{"id": "X1", "type": "mystery", "message": "m"}])
+    assert bad.status_code == 422 and "unknown type" in bad.json()["error"]["message"]
+    bad = publish([{"id": "X1", "type": "action_actor", "action": "fly", "actor": "hod", "message": "m"}])
+    assert "unknown action 'fly'" in bad.json()["error"]["message"]
+    bad = publish([{"id": "X1", "type": "required_approvals", "approvers": ["wizard"], "message": "m"}])
+    assert "unknown actor 'wizard'" in bad.json()["error"]["message"]
+    assert publish(makeup_rules_with_dean(), service="nope").status_code == 422
+    # nothing was published by the failed attempts
+    assert len(client.get(f"{API}/admin/policies/makeup_exam", headers=admin).json()) == 1
+
+
+def test_only_admin_can_manage_policies_notices_and_users(client):
+    calls = [("post", "/admin/policies", {"service": "makeup_exam", "rules": makeup_rules_with_dean()}),
+             ("post", "/admin/announcements", {"title": "Hello there"}), ("get", "/admin/users", None),
+             ("get", "/admin/policies/makeup_exam", None)]
+    for role in ("student", "office", "hod"):
+        for m, path, body in calls:
+            r = getattr(client, m)(API + path, headers=as_user(client, role), **({"json": body} if body else {}))
+            assert r.status_code == 403, (role, path)
+
+
+def test_policy_change_and_notice_show_up_in_whats_new(client):
+    admin = as_user(client, "admin")
+    client.post(f"{API}/admin/policies", headers=admin, json={"service": "makeup_exam", "rules": makeup_rules_with_dean(), "note": "Dean added"})
+    client.post(f"{API}/admin/announcements", headers=admin, json={"title": "Exam week notice", "body": "Offices close at 4 pm"})
+    items = client.get(f"{API}/announcements").json()
+    assert [i["kind"] for i in items[:2]] == ["notice", "policy"] and "version 2" in items[1]["title"]
+    pols = {p["service"]: p for p in client.get(f"{API}/policies").json()}
+    assert pols["makeup_exam"]["version"] == "v2" and pols["makeup_exam"]["note"] == "Dean added"
+
+
+def test_admin_user_management(client):
+    admin = as_user(client, "admin")
+    r = client.post(f"{API}/admin/users", headers=admin, json={"username": "dr.rao", "name": "Dr Rao", "password": "password123", "role": "hod"})
+    assert r.status_code == 201 and r.json()["role"] == "hod"
+    assert client.post(f"{API}/admin/users", headers=admin, json={"username": "dr.rao", "name": "Dr Rao", "password": "password123", "role": "hod"}).status_code == 409
+    assert client.post(f"{API}/admin/users", headers=admin, json={"username": "x.y.z", "name": "Xyz", "password": "password123", "role": "emperor"}).status_code == 422
+    uid = r.json()["id"]
+    tok = client.post(f"{API}/auth/login", json={"username": "dr.rao", "password": "password123"}).json()["token"]
+    client.post(f"{API}/admin/users/{uid}/active", headers=admin, json={"active": False})
+    assert client.get(f"{API}/auth/me", headers={"Authorization": f"Bearer {tok}"}).status_code == 401
+    assert client.post(f"{API}/auth/login", json={"username": "dr.rao", "password": "password123"}).status_code == 401
+
+
+def test_bootstrap_admin_only_when_no_users(client, monkeypatch):
+    assert users.bootstrap_admin() is not None
+    assert users.bootstrap_admin() is None

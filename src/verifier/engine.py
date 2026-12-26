@@ -17,8 +17,82 @@ def load_catalogue():
     return load_yaml(ROOT / "catalogue" / "actions.yaml")
 
 
+_RULES_PROVIDER = None
+
+
+def set_rules_provider(fn):
+    """Let the app supply the currently active (versioned) rules, e.g. from the database. fn(service) -> list | None."""
+    global _RULES_PROVIDER
+    _RULES_PROVIDER = fn
+
+
 def load_rules(service):
+    if _RULES_PROVIDER is not None:
+        rules = _RULES_PROVIDER(service)
+        if rules is not None:
+            return rules
     return load_yaml(ROOT / "rules" / f"{service}.yaml")["rules"]
+
+
+RULE_FIELDS = {
+    "action_before": ["action", "before"],
+    "required_approvals": ["approvers"],
+    "approval_order": ["first", "then"],
+    "required_inputs": ["action", "inputs"],
+    "action_actor": ["action", "actor"],
+}
+
+
+def validate_rules(rules, catalogue=None):
+    """Returns a list of human-readable problems; empty means the rule set is safe to publish."""
+    catalogue = catalogue or load_catalogue()
+    actions, actors = set(catalogue["actions"]), set(catalogue["actors"])
+    errors, seen = [], set()
+    if not isinstance(rules, list) or not rules:
+        return ["rules must be a non-empty list"]
+    for i, r in enumerate(rules, 1):
+        if not isinstance(r, dict):
+            errors.append(f"rule {i}: must be a mapping")
+            continue
+        rid = r.get("id")
+        if not rid or not isinstance(rid, str):
+            errors.append(f"rule {i}: missing id")
+        elif rid in seen:
+            errors.append(f"rule {rid}: duplicate id")
+        seen.add(rid)
+        t = r.get("type")
+        if t not in RULE_FIELDS:
+            errors.append(f"rule {rid or i}: unknown type '{t}' (use one of {', '.join(RULE_FIELDS)})")
+            continue
+        if not isinstance(r.get("message"), str) or not r["message"].strip():
+            errors.append(f"rule {rid or i}: message is required")
+        for f in RULE_FIELDS[t]:
+            if f not in r:
+                errors.append(f"rule {rid or i}: missing '{f}'")
+        for key in ("action", "before"):
+            if key in r and r[key] not in actions:
+                errors.append(f"rule {rid or i}: unknown action '{r[key]}'")
+        for key in ("actor", "first", "then"):
+            if key in r and r[key] not in actors:
+                errors.append(f"rule {rid or i}: unknown actor '{r[key]}'")
+        for key in ("approvers",):
+            if key in r:
+                if not isinstance(r[key], list) or not r[key]:
+                    errors.append(f"rule {rid or i}: approvers must be a list")
+                else:
+                    for a in r[key]:
+                        if a not in actors:
+                            errors.append(f"rule {rid or i}: unknown actor '{a}'")
+        if "inputs" in r and (not isinstance(r["inputs"], list) or not r["inputs"]):
+            errors.append(f"rule {rid or i}: inputs must be a non-empty list")
+    if not errors:  # dry run so a bad rule can never crash the verifier later
+        try:
+            probe = Workflow(service="probe", steps=[])
+            for r in rules:
+                check_rule(probe, r)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"rule set failed a dry run: {type(e).__name__}: {e}")
+    return errors
 
 
 def _ancestors(wf, step_id):

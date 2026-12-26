@@ -1,17 +1,20 @@
-import hmac
 import json
 import os
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 
+from src.api.deps import current_user, is_staff, require_roles
 from src.api.schemas import DecisionIn, RequestIn
 from src.generator.llm_client import make_client_from_env
 from src.loop.orchestrator import run
-from src.storage import db
-from src.verifier.engine import ROOT, check_rule, check_structure, load_catalogue, load_rules, load_yaml
+from src.storage import db, flow, policies, users
+from src.verifier.engine import ROOT, check_rule, check_structure, load_catalogue, load_rules, load_yaml, set_rules_provider
 from src.verifier.models import Workflow
 
 router = APIRouter(prefix="/api/v1")
+
+# The verifier reads the ACTIVE policy version from the database; YAML files are only the fallback/seed.
+set_rules_provider(policies.active_rules)
 
 # What each rule type means to a student/officer (shown as a checklist).
 CHECK_LABEL = {
@@ -23,34 +26,43 @@ CHECK_LABEL = {
 }
 
 
-def require_officer(x_officer_key: str | None = Header(default=None)):
-    """v0 shared-key gate for officer endpoints. Replace with real login before any real deployment."""
-    expected = os.getenv("OFFICER_KEY", "officer-dev")
-    if not x_officer_key or not hmac.compare_digest(x_officer_key, expected):
-        raise HTTPException(status_code=401, detail="officer key missing or wrong")
+def get_llm():
+    return make_client_from_env()
 
 
-def rules_info(service):
-    """Rules + version for a service, or None if the college has not defined any."""
+def _services():
+    return load_yaml(ROOT / "catalogue" / "services.yaml")["services"]
+
+
+def rules_info(service, version=None):
+    """Rules + version for a service (the version that verified a request, else the active one), or None."""
     if not service:
         return None
+    p = policies.get_version(service, version) if version else None
+    p = p or policies.active(service)
+    if p:
+        return {"service": service, "version": f"v{p['version']}", "label": p["label"], "updated_at": p["created_at"],
+                "updated_by": p["created_by"], "note": p["note"],
+                "rules": [{"id": r["id"], "type": r["type"], "message": r["message"]} for r in p["rules"]]}
     try:
         data = load_yaml(ROOT / "rules" / f"{service}.yaml")
     except FileNotFoundError:
         return None
-    return {"service": service, "version": str(data.get("version", "")),
+    return {"service": service, "version": str(data.get("version", "")), "label": None, "updated_at": None,
+            "updated_by": None, "note": None,
             "rules": [{"id": r["id"], "type": r["type"], "message": r["message"]} for r in data["rules"]]}
 
 
-def checks_for(wf):
+def checks_for(wf, version=None):
     """Re-run the deterministic checks on a workflow and group them into a readable checklist."""
     model = Workflow(**wf)
     structure_ok = not check_structure(model, load_catalogue())
-    groups = {}
+    p = policies.get_version(model.service, version) if version else None
     try:
-        rules = load_rules(model.service)
+        rules = p["rules"] if p else load_rules(model.service)
     except FileNotFoundError:
         rules = []
+    groups = {}
     for rule in rules:
         label = CHECK_LABEL.get(rule["type"], rule["type"])
         ok = structure_ok and not check_rule(model, rule)
@@ -58,10 +70,6 @@ def checks_for(wf):
     checks = [{"label": k, "ok": v} for k, v in groups.items()]
     checks.append({"label": "Dependencies OK", "ok": structure_ok})
     return [{"label": "Policy compliance", "ok": all(c["ok"] for c in checks)}] + checks
-
-
-def get_llm():
-    return make_client_from_env()
 
 
 def _service_of(res, service):
@@ -77,117 +85,141 @@ def _service_of(res, service):
 def process_request(rid, text, service, llm):
     """Runs in the background. Any crash ends as 'failed', never as 'released'."""
     db.set_status(rid, "running")
+
+    def on_round(r):
+        db.add_round(rid, r)
+        n = len(r.violations)
+        db.log_event(rid, "system", f"Round {r.n}: " + ("passed all rule checks" if not n else f"rejected ({n} violation{'s' if n != 1 else ''})"))
+
     try:
-        res = run(text, llm, service=service, max_rounds=int(os.getenv("MAX_REPAIR_ROUNDS", "3")),
-                  on_round=lambda r: db.add_round(rid, r))
-        db.finish(rid, res.status, res.workflow.model_dump() if res.workflow else None, res.reason,
-                  len(res.rounds), service=_service_of(res, service))
+        res = run(text, llm, service=service, max_rounds=int(os.getenv("MAX_REPAIR_ROUNDS", "3")), on_round=on_round)
+        svc = _service_of(res, service)
+        active = policies.active(svc) if svc else None
+        wf = res.workflow.model_dump() if res.workflow else None
+        db.finish(rid, res.status, wf, res.reason, len(res.rounds), service=svc,
+                  policy_version=active["version"] if active else None)
+        if res.status == "released":
+            flow.activate(rid, wf)
+        else:
+            db.log_event(rid, "system", f"Could not be verified automatically: {res.reason}. Referred to an officer.")
     except Exception:
         db.finish(rid, "failed", None, "internal error", 0)
+        db.log_event(rid, "system", "Internal error. Referred to an officer.")
 
 
 @router.post("/requests", status_code=202)
-def submit(body: RequestIn, background: BackgroundTasks, llm=Depends(get_llm)):
-    rid = db.create_request(body.text, body.service, (body.requester or "").strip() or None)
+def submit(body: RequestIn, background: BackgroundTasks, llm=Depends(get_llm),
+           user=Depends(require_roles(*users.REQUESTER_ROLES))):
+    rid = db.create_request(body.text, body.service, user["name"], user["id"])
     background.add_task(process_request, rid, body.text, body.service, llm)
     return {"request_id": rid, "status": "queued"}
 
 
-def _load(rid):
+def _load(rid, user):
     row = db.get_request(rid)
-    if not row:
+    # a request that exists but belongs to someone else looks exactly like one that does not exist
+    if not row or (not is_staff(user) and row["user_id"] != user["id"]):
         raise HTTPException(status_code=404, detail="request not found")
     return row
 
 
-@router.get("/requests/{rid}")
-def status(rid: str):
-    r = _load(rid)
+def _task_view(t):
+    return {"id": t["id"], "step_id": t["step_id"], "seq": t["seq"], "action": t["action"], "actor": t["actor"],
+            "inputs": t["inputs"], "depends_on": t["depends_on"], "status": t["status"], "note": t["note"],
+            "done_by": t["done_by"], "updated_at": t["updated_at"]}
+
+
+def _status(r):
     shown = db.display_status(r)
-    out = {"request_id": r["id"], "status": shown, "rounds_used": r["rounds_used"]}
+    out = {"request_id": r["id"], "status": shown, "rounds_used": r["rounds_used"], "stage": r["stage"],
+           "text": r["text"], "requester": r["requester"], "created_at": r["created_at"]}
     wf = None
     if r["status"] == "released":
         wf = json.loads(r["workflow"])
     elif shown == "officer_approved":
-        wf = db.last_draft(rid)  # released by an officer: NOT auto-verified, so flagged
+        wf = db.last_draft(r["id"])  # released by an officer: NOT auto-verified, so flagged
         out["override"] = True
     if wf:
-        info = rules_info(wf["service"])
+        info = rules_info(wf["service"], r["policy_version"])
         out.update(service=wf["service"], workflow=wf, policy_version=info["version"] if info else None,
-                   checks=checks_for(wf))
+                   checks=checks_for(wf, r["policy_version"]), tasks=[_task_view(t) for t in flow.get_tasks(r["id"])],
+                   documents=flow.list_documents(r["id"]))
     if r["status"] in ("referred", "failed"):
         out["reason"] = r["reason"]
     if r["decision"]:
-        out["decision"] = {"type": r["decision"], "note": r["decision_note"], "by": r["decided_by"],
-                           "at": r["decided_at"]}
+        out["decision"] = {"type": r["decision"], "note": r["decision_note"], "by": r["decided_by"], "at": r["decided_at"]}
+    out["events"] = [{"time": e["ts"], "actor": e["actor"], "event": e["event"]} for e in db.get_events(r["id"])]
     return out
 
 
+@router.get("/requests/{rid}")
+def status(rid: str, user=Depends(current_user)):
+    return _status(_load(rid, user))
+
+
 @router.get("/requests/{rid}/trace")
-def trace(rid: str):
-    r = _load(rid)
-    rounds = [{"round": x["round_no"], "raw": x["raw"], "violations": json.loads(x["violations"])}
+def trace(rid: str, user=Depends(current_user)):
+    r = _load(rid, user)
+    staff = is_staff(user)
+    rounds = [{"round": x["round_no"], "raw": x["raw"] if staff else None, "violations": json.loads(x["violations"])}
               for x in db.get_rounds(rid)]
-    audit = [{"time": r["created_at"], "event": f"Request submitted by {r['requester'] or 'unknown'}"}]
-    for x in rounds:
-        n = len(x["violations"])
-        audit.append({"time": None, "event": f"Round {x['round']}: " + (
-            "passed all checks" if not n else f"rejected ({n} violation{'s' if n != 1 else ''})")})
-    if r["finished_at"]:
-        audit.append({"time": r["finished_at"], "event": f"System outcome: {r['status']}"
-                      + (f" - {r['reason']}" if r["reason"] else "")})
-    if r["decision"]:
-        audit.append({"time": r["decided_at"], "event": f"Officer {r['decided_by'] or ''} {r['decision']}: {r['decision_note']}".replace("  ", " ")})
+    audit = [{"time": e["ts"], "event": f"{e['actor']}: {e['event']}"} for e in db.get_events(rid)]
     return {"request_id": rid, "text": r["text"], "status": db.display_status(r), "requester": r["requester"],
             "service": r["service"], "created_at": r["created_at"], "reason": r["reason"],
-            "rules": rules_info(r["service"]), "rounds": rounds, "audit": audit}
+            "rules": rules_info(r["service"], r["policy_version"]), "rounds": rounds, "audit": audit}
 
 
 def _row(r):
     return {"id": r["id"], "requester": r["requester"], "service": r["service"], "status": db.display_status(r),
-            "text": r["text"], "created_at": r["created_at"]}
+            "stage": r["stage"], "text": r["text"], "created_at": r["created_at"]}
 
 
 @router.get("/my-requests")
-def my_requests(requester: str, limit: int = 50):
-    """v0: a student's own requests by the name they typed. Needs real login before production."""
-    return [_row(r) for r in db.list_requests("all", requester=requester, limit=min(limit, 200))]
+def my_requests(limit: int = 50, user=Depends(require_roles(*users.REQUESTER_ROLES))):
+    return [_row(r) for r in db.list_requests("all", user_id=user["id"], limit=min(limit, 200))]
 
 
-@router.get("/requests", dependencies=[Depends(require_officer)])
+OFFICER = require_roles(*users.OFFICER_ROLES)
+
+
+@router.get("/requests", dependencies=[Depends(OFFICER)])
 def list_all(bucket: str = "all", q: str | None = None, limit: int = 100):
     if bucket not in db.BUCKETS:
         raise HTTPException(status_code=422, detail=f"bucket must be one of {sorted(db.BUCKETS)}")
     return [_row(r) for r in db.list_requests(bucket, q=q, limit=min(limit, 500))]
 
 
-@router.get("/stats", dependencies=[Depends(require_officer)])
+@router.get("/stats", dependencies=[Depends(OFFICER)])
 def stats():
     return db.stats()
 
 
-def _decide(rid, decision, body: DecisionIn):
-    r = _load(rid)
+def _decide(rid, decision, body: DecisionIn, user):
+    r = _load(rid, user)
     if r["status"] not in ("referred", "failed") or r["decision"]:
         raise HTTPException(status_code=409, detail="only an undecided referred request can be decided")
-    if decision == "approved" and not db.last_draft(rid):
+    draft = db.last_draft(rid)
+    if decision == "approved" and not draft:
         raise HTTPException(status_code=409, detail="there is no draft to release; use resolve instead")
-    db.decide(rid, decision, body.note.strip(), (body.officer or "officer").strip())
-    return status(rid)
+    db.decide(rid, decision, body.note.strip(), user["name"])
+    if decision == "approved":
+        flow.activate(rid, draft)  # the officer carries the responsibility; steps are then tracked as usual
+    return _status(db.get_request(rid))
 
 
-@router.post("/requests/{rid}/approve", dependencies=[Depends(require_officer)])
-def approve(rid: str, body: DecisionIn):
+@router.post("/requests/{rid}/approve")
+def approve(rid: str, body: DecisionIn, user=Depends(OFFICER)):
     """Officer takes responsibility for releasing the last draft. It stays flagged as not auto-verified."""
-    return _decide(rid, "approved", body)
+    return _decide(rid, "approved", body, user)
 
 
-@router.post("/requests/{rid}/resolve", dependencies=[Depends(require_officer)])
-def resolve(rid: str, body: DecisionIn):
+@router.post("/requests/{rid}/resolve")
+def resolve(rid: str, body: DecisionIn, user=Depends(OFFICER)):
     """Officer handled it outside the system; nothing is released."""
-    return _decide(rid, "resolved", body)
+    return _decide(rid, "resolved", body, user)
 
 
+# ---- public information -------------------------------------------------------------------------
 @router.get("/config")
 def config():
     return {"app_name": os.getenv("APP_NAME", "College Services"),
@@ -196,7 +228,34 @@ def config():
 
 @router.get("/services")
 def services():
-    return load_yaml(ROOT / "catalogue" / "services.yaml")["services"]
+    return _services()
+
+
+@router.get("/catalogue")
+def catalogue():
+    """The closed list of actions and roles a rule may mention (used by the admin rule editor)."""
+    cat = load_catalogue()
+    return {"actions": {k: v.get("description", "") for k, v in cat["actions"].items()}, "actors": cat["actors"]}
+
+
+@router.get("/policies")
+def public_policies():
+    """Every service with its current rules, version and date, so students can see what applies to them."""
+    policies.sync_from_yaml()
+    by_service = {p["service"]: p for p in policies.list_active()}
+    out = []
+    for s in _services():
+        p = by_service.get(s["id"])
+        out.append({"service": s["id"], "name": s["name"], "description": s["description"], "has_rules": bool(p),
+                    "version": f"v{p['version']}" if p else None, "label": p["label"] if p else None,
+                    "updated_at": p["created_at"] if p else None, "note": p["note"] if p else None,
+                    "rules": [{"id": r["id"], "type": r["type"], "message": r["message"]} for r in p["rules"]] if p else []})
+    return out
+
+
+@router.get("/announcements")
+def announcements(limit: int = 20):
+    return policies.list_announcements(min(limit, 100))
 
 
 @router.get("/services/{sid}/rules")

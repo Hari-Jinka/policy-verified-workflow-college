@@ -7,8 +7,12 @@ import httpx
 import streamlit as st
 
 API = os.getenv("API_URL", "http://127.0.0.1:8000/api/v1")
-DEFAULT_OFFICER_KEY = os.getenv("OFFICER_KEY", "officer-dev")
 TERMINAL = ("released", "referred", "failed", "officer_approved", "resolved")
+UPLOAD_TYPES = ["pdf", "png", "jpg", "jpeg", "docx"]
+ROLE_LABEL = {"student": "Student", "faculty": "Faculty", "office": "Office", "class_advisor": "Class Advisor", "hod": "HOD",
+              "dean": "Dean", "warden": "Warden", "lab_incharge": "Lab In-charge", "admin": "Admin"}
+TASK_ICON = {"done": "✅", "ready": "⏳", "waiting": "⏸️", "rejected": "❌", "cancelled": "⛔"}
+STAGE_LABEL = {"in_progress": "In progress", "completed": "Completed", "rejected": "Rejected"}
 
 ACTOR_SHORT = {"student": "Student", "office": "Office", "class_advisor": "Class Advisor", "hod": "HOD",
                "dean": "Dean", "warden": "Warden", "system": "System", "faculty": "Faculty",
@@ -88,18 +92,40 @@ def esc(x):
 
 
 # ---- API helpers (call httpx.* at call time so tests can monkeypatch) --------------------------
-def officer_headers():
-    return {"X-Officer-Key": st.session_state.get("officer_key") or DEFAULT_OFFICER_KEY}
+def auth_headers():
+    tok = st.session_state.get("token")
+    return {"Authorization": f"Bearer {tok}"} if tok else None
 
 
-def get(path, officer=False, **params):
-    r = httpx.get(f"{API}{path}", params=params or None, headers=officer_headers() if officer else None, timeout=10)
-    return r.json()
+def _check(r):
+    """An expired or missing login sends the person back to the login screen."""
+    if getattr(r, "status_code", 200) == 401 and st.session_state.get("token"):
+        for k in ("token", "user"):
+            st.session_state.pop(k, None)
+        st.rerun()
+    return r
 
 
-def post(path, body, officer=False):
-    r = httpx.post(f"{API}{path}", json=body, headers=officer_headers() if officer else None, timeout=10)
-    return r.json()
+def get(path, **params):
+    return _check(httpx.get(f"{API}{path}", params=params or None, headers=auth_headers(), timeout=10)).json()
+
+
+def get_bytes(path):
+    r = _check(httpx.get(f"{API}{path}", headers=auth_headers(), timeout=30))
+    return r.content if getattr(r, "status_code", 200) == 200 else None
+
+
+def post(path, body=None):
+    return _check(httpx.post(f"{API}{path}", json=body if body is not None else {}, headers=auth_headers(), timeout=10)).json()
+
+
+def upload(path, label, filename, data):
+    r = httpx.post(f"{API}{path}", data={"label": label}, files={"file": (filename, data)}, headers=auth_headers(), timeout=60)
+    return _check(r).json()
+
+
+def user():
+    return st.session_state.get("user") or {"name": "Guest", "role": "guest", "id": None}
 
 
 def config():
@@ -161,7 +187,7 @@ def trace_html(rounds):
         parts.append(f'<div class="pv-step"><span class="n {"bad" if r["violations"] else ""}">'
                      f'{"!" if r["violations"] else "✓"}</span><div class="t">{esc(title)}<br>'
                      f'{"Violation (Rules)" if r["violations"] else "Passed (Rules)"}</div></div>')
-    return '<div class="pv-steps">' + "".join(parts) + "</div>"
+    return '<div class="pv-steps" style="margin-bottom:1.6rem">' + "".join(parts) + "</div>"
 
 
 def violations_html(violations):
@@ -171,8 +197,75 @@ def violations_html(violations):
     return f'<div class="pv-viol"><b>⚠ Policy violations found:</b><ul>{items}</ul></div>'
 
 
+def show_tracking(res):
+    """Live progress of a released workflow: who has done what, what is next, and (for the requester) uploads."""
+    tasks, rid = res["tasks"], res["request_id"]
+    me, total = user(), len(res["tasks"])
+    done = sum(t["status"] == "done" for t in tasks)
+    stage = res.get("stage")
+    st.markdown("#### Progress")
+    if stage == "completed":
+        st.success("All steps are complete.")
+    elif stage == "rejected":
+        bad = next((t for t in tasks if t["status"] == "rejected"), None)
+        st.error("Your request was rejected" + (f" at **{step_title(bad)[0]}**: {bad['note']}" if bad else "."))
+    st.progress(done / total if total else 0, text=f"{done} of {total} steps done")
+    for t in tasks:
+        title, _ = step_title(t)
+        who = ROLE_LABEL.get(t["actor"], t["actor"].title()) if t["actor"] != "system" else "Automatic"
+        if t["status"] == "ready":
+            state = "your turn" if t["actor"] in ("student", "faculty") else f"waiting for {who}"
+        else:
+            state = {"done": "done", "waiting": "not started", "rejected": "rejected", "cancelled": "cancelled"}[t["status"]]
+        with st.container(border=True):
+            st.markdown(f"{TASK_ICON[t['status']]} **{t['seq']}. {esc(title)}** · {esc(who)} · _{state}_")
+            if t["status"] == "done" and t["done_by"] and t["actor"] != "system":
+                st.caption(f"Done by {t['done_by']}" + (f": {t['note']}" if t["note"] else ""))
+            if t["status"] == "rejected":
+                st.caption(f"Rejected by {t['done_by']}: {t['note']}")
+            if t["status"] == "ready" and t["actor"] in ("student", "faculty") and me["role"] in ("student", "faculty"):
+                _upload_panel(res, t)
+    with st.expander("Timeline"):
+        for e in reversed(res["events"]):
+            st.write(f"`{e['time'][:16].replace('T', ' ')}` **{e['actor']}**: {e['event']}")
+
+
+def _upload_panel(res, task):
+    rid = res["request_id"]
+    have = {}
+    for d in res.get("documents", []):
+        have[d["label"]] = d
+    n = st.session_state.setdefault("upload_n", 0)
+    st.markdown("**Upload what this step needs** (PDF, PNG, JPG or DOCX, up to 5 MB each)")
+    for label in task["inputs"]:
+        c1, c2 = st.columns([3, 1])
+        if label in have:
+            c1.markdown(f"✅ `{label}`: {esc(have[label]['filename'])} ({have[label]['size'] // 1024 + 1} KB)")
+        else:
+            c1.markdown(f"⬜ `{label}`: not uploaded yet")
+        box = st.expander(f"Replace {label}") if label in have else st.container()
+        with box:
+            f = st.file_uploader(f"Choose a file for {label}", type=UPLOAD_TYPES, key=f"up_{rid}_{label}_{n}",
+                                 label_visibility="collapsed")
+            if f is not None and st.button(("Replace" if label in have else "Upload") + f" {label}", key=f"upb_{rid}_{label}_{n}"):
+                out = upload(f"/requests/{rid}/documents", label, f.name, f.getvalue())
+                if is_error(out):
+                    st.error(out["error"]["message"])
+                else:
+                    st.session_state.upload_n = n + 1
+                    st.rerun()
+    missing = [i for i in task["inputs"] if i not in have]
+    if st.button("Submit to the office", type="primary", disabled=bool(missing), key=f"sub_{rid}_{task['id']}",
+                 help="Enabled when every file is uploaded"):
+        out = post(f"/tasks/{task['id']}/submit")
+        if is_error(out):
+            st.error(out["error"]["message"])
+        else:
+            st.rerun()
+
+
 def show_result(rid):
-    """The student-facing result for one request (workflow, checklist, who approves, repair rounds)."""
+    """The student-facing result for one request: verified workflow, checklist, live progress, repair rounds."""
     res = get(f"/requests/{rid}")
     if is_error(res):
         st.error(res["error"]["message"])
@@ -193,14 +286,8 @@ def show_result(rid):
                     f'{checklist_html(res["checks"])}</div></div>', unsafe_allow_html=True)
         if override and res.get("decision"):
             st.warning(f'Officer note: {res["decision"]["note"]}')
-        approvers = [ACTOR_SHORT.get(s["actor"], s["actor"]) for s in wf["steps"] if s["action"] == "request_approval"]
-        if approvers:
-            st.info("Who approves: " + " then ".join(approvers))
-        with st.expander("What to keep ready for each step"):
-            for i, s in enumerate(wf["steps"], 1):
-                title, _ = step_title(s)
-                extra = ("Keep ready: " + ", ".join(s["inputs"])) if s.get("inputs") else "Nothing to prepare"
-                st.markdown(f"**{i}. {title}** — {extra}")
+        if res.get("tasks"):
+            show_tracking(res)
         trace = get(f"/requests/{rid}/trace")
         if not is_error(trace):
             with st.expander("How the assistant got here (repair rounds)"):

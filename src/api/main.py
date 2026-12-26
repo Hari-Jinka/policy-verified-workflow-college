@@ -1,20 +1,51 @@
+import os
+from contextlib import asynccontextmanager
+
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from src.api.routes import router
-
 load_dotenv(override=True)  # .env (never committed) wins over stray shell variables like LLM_PROVIDER=fake
 
-app = FastAPI(title="Policy-Verified Workflow API", version="0.3.0")
-app.include_router(router)
+from src.api import admin_routes, auth_routes, flow_routes, routes  # noqa: E402
+from src.storage import policies, users  # noqa: E402
+from src.storage.database import database_label, get_engine  # noqa: E402
+
+
+def _llm_info():
+    """Which model answers requests. Never includes the key."""
+    provider = os.getenv("LLM_PROVIDER", "fake").lower()
+    return {"provider": provider, "model": os.getenv("LLM_MODEL") or ("demo (always the same answer)" if provider == "fake" else "")}
+
+
+@asynccontextmanager
+async def lifespan(app):
+    get_engine()  # connects and creates/updates tables; fails loudly if the database is unreachable
+    imported = policies.sync_from_yaml()
+    boot = users.bootstrap_admin()
+    info = _llm_info()
+    print(f"[startup] database={database_label()}")
+    print(f"[startup] LLM provider={info['provider']} model={info['model']}")
+    if imported:
+        print(f"[startup] imported rules for: {', '.join(imported)}")
+    if boot:
+        print(f"[startup] FIRST RUN: admin account created. username={boot[0]} password={boot[1]}  (change it, it is shown only once)")
+    yield
+
+
+app = FastAPI(title="Policy-Verified Workflow API", version="0.4.0", lifespan=lifespan)
+for r in (auth_routes.router, routes.router, flow_routes.router, admin_routes.router):
+    app.include_router(r)
+
+CODES = {401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND", 409: "CONFLICT", 413: "TOO_LARGE",
+         422: "VALIDATION_ERROR", 429: "TOO_MANY_ATTEMPTS"}
 
 
 @app.exception_handler(HTTPException)
 async def http_error(request, exc):
-    code = {401: "UNAUTHORIZED", 404: "NOT_FOUND", 409: "CONFLICT", 422: "VALIDATION_ERROR"}.get(exc.status_code, "ERROR")
-    return JSONResponse(status_code=exc.status_code, content={"error": {"code": code, "message": str(exc.detail)}})
+    return JSONResponse(status_code=exc.status_code,
+                        content={"error": {"code": CODES.get(exc.status_code, "ERROR"), "message": str(exc.detail)}})
 
 
 @app.exception_handler(RequestValidationError)
@@ -24,22 +55,9 @@ async def validation_error(request, exc):
                         "message": "invalid request", "details": details}})
 
 
-def _llm_info():
-    """Which model answers requests. Never includes the key."""
-    import os
-    provider = os.getenv("LLM_PROVIDER", "fake").lower()
-    return {"provider": provider, "model": os.getenv("LLM_MODEL") or ("demo (always the same answer)" if provider == "fake" else "")}
-
-
-@app.on_event("startup")
-def announce_llm():
-    info = _llm_info()
-    print(f"[startup] LLM provider={info['provider']} model={info['model']}")
-
-
 @app.get("/health")
 def health():
-    return {"status": "ok", "llm": _llm_info()}
+    return {"status": "ok", "llm": _llm_info(), "database": database_label().split(":")[0]}
 
 
 @app.get("/")

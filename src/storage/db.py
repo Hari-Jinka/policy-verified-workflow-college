@@ -1,99 +1,88 @@
-"""Tiny SQLite storage (stdlib only). Every round of every request is kept as an audit trail."""
+"""Requests, rounds and events (the core audit trail). Uses SQLAlchemy so it runs on PostgreSQL and SQLite."""
 import json
-import os
-import sqlite3
 import uuid
-from contextlib import contextmanager
 from datetime import datetime, timezone
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS requests (
-  id TEXT PRIMARY KEY, text TEXT NOT NULL, service TEXT, status TEXT NOT NULL,
-  rounds_used INTEGER DEFAULT 0, workflow TEXT, reason TEXT,
-  created_at TEXT NOT NULL, finished_at TEXT,
-  requester TEXT, decision TEXT, decision_note TEXT, decided_by TEXT, decided_at TEXT);
-CREATE TABLE IF NOT EXISTS rounds (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, round_no INTEGER NOT NULL,
-  raw TEXT, draft TEXT, violations TEXT NOT NULL);
-"""
+from sqlalchemy import text
+
+from .database import connect, database_label
 
 
-def db_path():
-    return os.getenv("DB_PATH", "data/app.db")
-
-
-NEW_COLUMNS = ["requester", "decision", "decision_note", "decided_by", "decided_at"]
-
-
-def _migrate(con):
-    """Older databases (v0.2) lack the officer/requester columns; add them in place."""
-    have = {r["name"] for r in con.execute("PRAGMA table_info(requests)")}
-    for col in NEW_COLUMNS:
-        if col not in have:
-            con.execute(f"ALTER TABLE requests ADD COLUMN {col} TEXT")
-
-
-@contextmanager
-def connect():
-    path = db_path()
-    if os.path.dirname(path):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-    con = sqlite3.connect(path)
-    con.row_factory = sqlite3.Row
-    con.executescript(SCHEMA)
-    _migrate(con)
-    try:
-        yield con
-        con.commit()
-    finally:
-        con.close()
+def db_path():  # kept for the seed script's message
+    return database_label()
 
 
 def _now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def create_request(text, service, requester=None):
+def _one(con, sql, **p):
+    row = con.execute(text(sql), p).mappings().first()
+    return dict(row) if row else None
+
+
+def _all(con, sql, **p):
+    return [dict(r) for r in con.execute(text(sql), p).mappings().all()]
+
+
+def create_request(text_, service, requester=None, user_id=None):
     rid = "rq_" + uuid.uuid4().hex[:12]
     with connect() as c:
-        c.execute("INSERT INTO requests(id,text,service,status,created_at,requester) VALUES (?,?,?,?,?,?)",
-                  (rid, text, service, "queued", _now(), requester))
+        c.execute(text("INSERT INTO requests(id,text,service,status,created_at,requester,user_id) "
+                       "VALUES (:id,:t,:s,'queued',:now,:r,:u)"),
+                  dict(id=rid, t=text_, s=service, now=_now(), r=requester, u=user_id))
+    log_event(rid, requester or "student", "Request submitted")
     return rid
 
 
 def set_status(rid, status):
     with connect() as c:
-        c.execute("UPDATE requests SET status=? WHERE id=?", (status, rid))
+        c.execute(text("UPDATE requests SET status=:s WHERE id=:id"), dict(s=status, id=rid))
 
 
 def add_round(rid, rnd):
     with connect() as c:
-        c.execute("INSERT INTO rounds(request_id,round_no,raw,draft,violations) VALUES (?,?,?,?,?)",
-                  (rid, rnd.n, rnd.raw, rnd.workflow.model_dump_json() if rnd.workflow else None,
-                   json.dumps([v.model_dump() for v in rnd.violations])))
+        c.execute(text("INSERT INTO rounds(request_id,round_no,raw,draft,violations) VALUES (:id,:n,:raw,:d,:v)"),
+                  dict(id=rid, n=rnd.n, raw=rnd.raw, d=rnd.workflow.model_dump_json() if rnd.workflow else None,
+                       v=json.dumps([v.model_dump() for v in rnd.violations])))
 
 
-def finish(rid, status, workflow, reason, rounds_used, service=None):
+def finish(rid, status, workflow, reason, rounds_used, service=None, policy_version=None):
     with connect() as c:
-        c.execute("UPDATE requests SET status=?, workflow=?, reason=?, rounds_used=?, finished_at=?, "
-                  "service=COALESCE(?, service) WHERE id=?",
-                  (status, json.dumps(workflow) if workflow else None, reason, rounds_used, _now(), service, rid))
+        c.execute(text("UPDATE requests SET status=:s, workflow=:w, reason=:r, rounds_used=:n, finished_at=:now, "
+                       "service=COALESCE(:svc, service), policy_version=COALESCE(:pv, policy_version) WHERE id=:id"),
+                  dict(s=status, w=json.dumps(workflow) if workflow else None, r=reason, n=rounds_used,
+                       now=_now(), svc=service, pv=policy_version, id=rid))
 
 
 def get_request(rid):
     with connect() as c:
-        row = c.execute("SELECT * FROM requests WHERE id=?", (rid,)).fetchone()
-    return dict(row) if row else None
+        return _one(c, "SELECT * FROM requests WHERE id=:id", id=rid)
 
 
 def get_rounds(rid):
     with connect() as c:
-        rows = c.execute("SELECT * FROM rounds WHERE request_id=? ORDER BY round_no", (rid,)).fetchall()
-    return [dict(r) for r in rows]
+        return _all(c, "SELECT * FROM rounds WHERE request_id=:id ORDER BY round_no", id=rid)
 
 
-# ---- officer console -------------------------------------------------------
+def set_stage(rid, stage):
+    with connect() as c:
+        c.execute(text("UPDATE requests SET stage=:s WHERE id=:id"), dict(s=stage, id=rid))
 
+
+# ---- events (timeline + audit) ----------------------------------------------------------------
+def log_event(rid, actor, event):
+    with connect() as c:
+        c.execute(text("INSERT INTO events(request_id,ts,actor,event) VALUES (:id,:ts,:a,:e)"),
+                  dict(id=rid, ts=_now(), a=actor, e=event))
+
+
+def get_events(rid):
+    with connect() as c:
+        return _all(c, "SELECT ts, actor, event FROM events WHERE request_id=:id ORDER BY id", id=rid)
+
+
+# ---- officer console ----------------------------------------------------------------------------
 # bucket -> SQL condition. "referred" also holds crashed requests: both need a human.
 BUCKETS = {
     "verified": "(status='released' OR (status='referred' AND decision='approved'))",
@@ -113,34 +102,38 @@ def display_status(row):
     return row["status"]
 
 
-def list_requests(bucket="all", q=None, requester=None, limit=100):
+def list_requests(bucket="all", q=None, requester=None, user_id=None, limit=100):
     if bucket not in BUCKETS:
         raise ValueError(f"unknown bucket {bucket}")
-    sql, args = f"SELECT * FROM requests WHERE {BUCKETS[bucket]}", []
+    sql, args = f"SELECT * FROM requests WHERE {BUCKETS[bucket]}", {}
     if q:
-        sql += " AND (id LIKE ? OR text LIKE ? OR requester LIKE ?)"
-        args += [f"%{q}%"] * 3
+        sql += " AND (lower(id) LIKE :q OR lower(text) LIKE :q OR lower(COALESCE(requester,'')) LIKE :q)"
+        args["q"] = f"%{q.lower()}%"
     if requester:
-        sql += " AND requester=?"
-        args.append(requester)
-    sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
-    args.append(int(limit))
+        sql += " AND requester=:requester"
+        args["requester"] = requester
+    if user_id is not None:
+        sql += " AND user_id=:uid"
+        args["uid"] = user_id
+    sql += " ORDER BY created_at DESC, id DESC LIMIT :lim"
+    args["lim"] = int(limit)
     with connect() as c:
-        return [dict(r) for r in c.execute(sql, args).fetchall()]
+        return _all(c, sql, **args)
 
 
 def stats():
     with connect() as c:
-        out = {"total": c.execute("SELECT COUNT(*) FROM requests").fetchone()[0]}
+        out = {"total": c.execute(text("SELECT COUNT(*) FROM requests")).scalar()}
         for name in ("verified", "pending", "referred", "resolved"):
-            out[name] = c.execute(f"SELECT COUNT(*) FROM requests WHERE {BUCKETS[name]}").fetchone()[0]
+            out[name] = c.execute(text(f"SELECT COUNT(*) FROM requests WHERE {BUCKETS[name]}")).scalar()
     return out
 
 
 def decide(rid, decision, note, by):
     with connect() as c:
-        c.execute("UPDATE requests SET decision=?, decision_note=?, decided_by=?, decided_at=? WHERE id=?",
-                  (decision, note, by, _now(), rid))
+        c.execute(text("UPDATE requests SET decision=:d, decision_note=:n, decided_by=:b, decided_at=:now WHERE id=:id"),
+                  dict(d=decision, n=note, b=by, now=_now(), id=rid))
+    log_event(rid, by, f"Officer {decision}: {note}")
 
 
 def last_draft(rid):
