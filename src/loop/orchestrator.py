@@ -24,7 +24,10 @@ class Result:
     reason: str = ""
 
 
-def run(request: str, llm: LLMClient, service: str | None = None, max_rounds: int = 3, include_rules: bool = True, on_round=None) -> Result:
+def run(request: str, llm: LLMClient, service: str | None = None, max_rounds: int = 3, include_rules: bool = True, on_round=None,
+        mode: str = "full") -> Result:
+    """mode: "full" = schema + policy rules (the product); "schema" = structure check only; "none" = accept anything that
+    parses. The last two exist only so the evaluation can measure what the rule checker adds."""
     catalogue = load_catalogue()
     services = load_yaml(ROOT / "catalogue" / "services.yaml")["services"]
     known = {s["id"] for s in services}
@@ -45,11 +48,16 @@ def run(request: str, llm: LLMClient, service: str | None = None, max_rounds: in
         wf, err = parse_workflow(raw)
         if err:
             violations = [Violation(rule="FORMAT-01", message=err)]
+        elif mode == "none":
+            rounds.append(Round(n, raw, wf, []))
+            if on_round:
+                on_round(rounds[-1])
+            return Result("released", wf, rounds)
         elif wf.service not in known:
             violations = [Violation(rule="SCHEMA-06", message=f"unknown service '{wf.service}'")]
         else:
             try:
-                report = verify(wf, catalogue=catalogue)
+                report = verify(wf, rules=None if mode == "full" else [], catalogue=catalogue)
             except FileNotFoundError:
                 return Result("referred", None, rounds, reason=f"no rules defined for service '{wf.service}'")
             violations = report.violations

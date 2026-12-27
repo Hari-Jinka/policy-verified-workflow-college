@@ -1,0 +1,5 @@
+system,name,n,accepted_pct,referred_pct,rule_valid_pct,unsafe_pct,unsafe_ci_low,unsafe_ci_high,unsafe_of_accepted_pct,avg_rounds,avg_llm_calls,avg_latency_s,service_accuracy_pct,first_draft_valid_pct
+llm_only,AI only,3,100.0,0.0,0.0,100.0,43.84939195509823,100.0,100.0,1.0,1.0,8.003333333333334,100.0,0.0
+llm_schema,AI + format check,3,100.0,0.0,0.0,100.0,43.84939195509823,100.0,100.0,1.0,1.3333333333333333,5.6933333333333325,100.0,0.0
+llm_prompt_rules,AI + rules in prompt,3,100.0,0.0,100.0,0.0,0.0,56.15060804490177,0.0,1.0,1.3333333333333333,7.113333333333333,100.0,100.0
+full,Full system,3,100.0,0.0,100.0,0.0,0.0,56.15060804490177,0.0,2.0,2.6666666666666665,13.299999999999999,100.0,0.0

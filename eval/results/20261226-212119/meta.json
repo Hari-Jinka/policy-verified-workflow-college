@@ -1,0 +1,14 @@
+{
+  "model": "openai/gpt-oss-20b",
+  "simulated": false,
+  "systems": [
+    "llm_only",
+    "llm_schema",
+    "llm_prompt_rules",
+    "full"
+  ],
+  "runs": 3,
+  "max_rounds": 3,
+  "n_requests": 24,
+  "started": "2026-12-27T20:15:42"
+}

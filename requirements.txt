@@ -11,3 +11,4 @@ python-dotenv
 sqlalchemy>=2
 psycopg[binary]>=3
 python-multipart
+matplotlib>=3.8
