@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from src.generator.generate import parse_workflow
 from src.generator.llm_client import LLMClient, LLMError
 from src.generator.prompts import build_system_prompt, build_user_prompt
-from src.verifier.engine import ROOT, load_catalogue, load_rules, load_yaml, verify
+from src.verifier.engine import data_dir, load_catalogue, load_rules, load_yaml, verify
 from src.verifier.models import Violation, Workflow
 
 
@@ -29,7 +29,7 @@ def run(request: str, llm: LLMClient, service: str | None = None, max_rounds: in
     """mode: "full" = schema + policy rules (the product); "schema" = structure check only; "none" = accept anything that
     parses. The last two exist only so the evaluation can measure what the rule checker adds."""
     catalogue = load_catalogue()
-    services = load_yaml(ROOT / "catalogue" / "services.yaml")["services"]
+    services = load_yaml(data_dir() / "catalogue" / "services.yaml")["services"]
     known = {s["id"] for s in services}
     hints = None
     if include_rules and service:

@@ -27,3 +27,11 @@ requests:
   - {id: LB-10, service: lab_booking, text: "how to get lab booked for my students' project demo on monday, 11 to 12"}
   - {id: LB-11, service: lab_booking, text: "I need to book the database lab tomorrow for a make-up lab session for absent students."}
   - {id: LB-12, service: lab_booking, text: "Can you tell me the steps for faculty to book the electronics lab for a certification exam?"}
+  - {id: RA-01, service: research_access, text: "I am doing my final year project on object detection and need the GPU workstations in the computing lab for the next two months. My mentor has recommended me."}
+  - {id: RA-02, service: research_access, text: "Our team of four wants to use the electronics prototyping space on weekends to build a sensor kit for a competition."}
+  - {id: RA-03, service: research_access, text: "I need access to the cloud academy platform to complete a certification module as part of my project."}
+  - {id: RA-04, service: research_access, text: "As a research scholar I want to book the high-performance computing server for training models over three weeks."}
+  - {id: RA-05, service: research_access, text: "First time using the mechanical workshop. I need access to the 3D printer for my capstone prototype, and I understand I must do the safety briefing first."}
+  - {id: RA-06, service: research_access, text: "Please allow my team to use the networking lab for a funded project; we will submit a completion report after the work."}
+  - {id: RA-07, service: research_access, text: "need lab access for project work, mentor letter attached"}
+  - {id: RA-08, service: research_access, text: "I want to use the innovation centre equipment to make a prototype for my startup idea, from next Monday."}

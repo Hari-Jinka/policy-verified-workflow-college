@@ -1,3 +1,5 @@
+> **Note:** the Streamlit screens described below were replaced by the React site in `frontend/` (see REACT-UI.md). The API, database and rules parts of this guide still apply.
+
 # Upgrade v2: logins, uploads, step tracking, versioned policies, PostgreSQL
 
 ## 1. Install

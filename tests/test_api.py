@@ -150,7 +150,7 @@ def test_validation_and_404_error_shapes(client):
 
 def test_services_list(client):
     names = [s["id"] for s in client.get(f"{API}/services").json()]
-    assert "makeup_exam" in names and len(names) == 6 and "lab_booking" in names
+    assert "makeup_exam" in names and len(names) == 7 and "lab_booking" in names and "research_access" in names
 
 
 def test_my_requests_only_shows_own(client):
@@ -170,6 +170,51 @@ def test_lab_booking_end_to_end(client):
     s = client.get(f"{API}/requests/{rid}", headers=h).json()
     assert s["status"] == "released" and s["service"] == "lab_booking" and s["rounds_used"] == 1
     assert "Responsible roles" in [c["label"] for c in s["checks"]] and all(c["ok"] for c in s["checks"])
+
+
+def test_research_access_end_to_end_with_tracking(client):
+    from src.generator.samples import RESEARCH_OK
+    use_llm([json.dumps(RESEARCH_OK)])
+    h = as_user(client, "student", "r")
+    rid = submit(client, h, "I need the computing lab for my final year project for two months, my mentor recommends it")
+    s = client.get(f"{API}/requests/{rid}", headers=h).json()
+    assert s["status"] == "released" and s["service"] == "research_access" and s["rounds_used"] == 1
+    assert [t["action"] for t in s["tasks"]][-2:] == ["complete_induction", "submit_completion_report"]
+    # the applicant uploads both documents and submits; the in-charge then reviews, approves, gives the induction
+    for label in ("access_application_form", "recommendation_letter"):
+        r = client.post(f"{API}/requests/{rid}/documents", data={"label": label}, files={"file": ("a.pdf", PDF, "application/pdf")}, headers=h)
+        assert r.status_code == 201, r.text
+    first = s["tasks"][0]["id"]
+    assert client.post(f"{API}/tasks/{first}/submit", headers=h).status_code == 200
+    lab = as_user(client, "lab_incharge")
+    for _ in range(3):  # technical review, allocation approval, induction (the system notice completes itself)
+        inbox = client.get(f"{API}/inbox", headers=lab).json()
+        assert len(inbox) == 1 and inbox[0]["request_id"] == rid
+        assert client.post(f"{API}/tasks/{inbox[0]['id']}/decide", json={"decision": "approve", "note": ""}, headers=lab).status_code == 200
+    s = client.get(f"{API}/requests/{rid}", headers=h).json()
+    assert s["stage"] == "in_progress" and s["tasks"][-1]["status"] == "ready"  # waiting for the applicant's completion report
+
+
+def test_policy_files_update_database_only_when_nobody_edited_them(client, tmp_path, monkeypatch):
+    import yaml
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    monkeypatch.setattr(policies, "ROOT", tmp_path)
+
+    def write(version, msg):
+        (rules / "demo.yaml").write_text(yaml.safe_dump({"service": "demo", "version": version, "rules": [
+            {"id": "D-01", "type": "required_approvals", "approvers": ["hod"], "message": msg}]}))
+    write("1.0", "first")
+    assert policies.sync_from_yaml() == ["demo"]
+    assert policies.sync_from_yaml() == []  # nothing changed
+    write("2.0", "second")
+    assert policies.sync_from_yaml() == ["demo"]
+    a = policies.active("demo")
+    assert a["version"] == 2 and a["label"] == "2.0" and a["rules"][0]["message"] == "second"
+    policies.publish("demo", [{"id": "D-01", "type": "required_approvals", "approvers": ["dean"], "message": "admin edit"}], "mine", "admin")
+    write("3.0", "third")
+    assert policies.sync_from_yaml() == []  # an administrator's version is never overwritten by a file
+    assert policies.active("demo")["rules"][0]["message"] == "admin edit"
 
 
 # ---------------- officer console ----------------

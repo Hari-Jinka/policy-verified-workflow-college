@@ -87,3 +87,49 @@ def test_retry_waits_and_counts_one_call(monkeypatch):
     c = CountingLLM(Flaky())
     assert c.complete("s", "u") == "ok" and c.calls == 1 and c.retried == 2
     assert CountingLLM._wait_from("try again in 7m12.5s", 1) == 120
+
+
+def test_daily_limit_stops_cleanly_and_resumes(tmp_path, monkeypatch):
+    import eval.run as R
+    from src.generator.llm_client import LLMError
+
+    class Quota:
+        calls = 0
+
+        def complete(self, system, user):
+            Quota.calls += 1
+            if Quota.calls > 2:
+                raise LLMError("HTTP 429: Rate limit reached ... on requests per day (RPD): Limit 100, Used 100, Requested 1.")
+            return SimulatedLLM(seed=1).complete(system, user)
+    monkeypatch.setattr(R, "make_client_from_env", lambda: Quota())
+    monkeypatch.setattr("eval.run.load_dotenv", lambda **k: None)
+    monkeypatch.setattr("eval.run.time.sleep", lambda s: None)
+    out = tmp_path / "q"
+    R.main(["--out", str(out), "--limit", "4", "--systems", "llm_only"])
+    rows = [json.loads(x) for x in (out / "results.jsonl").read_text().splitlines()]
+    assert 0 < len(rows) < 4 and not [r for r in rows if r["status"] == "error"]
+    Quota.calls = 0
+    R.main(["--out", str(out), "--limit", "4", "--systems", "llm_only", "--resume", str(out)])
+    assert len((out / "results.jsonl").read_text().splitlines()) >= len(rows)
+
+
+def test_max_calls_budget(tmp_path):
+    out = tmp_path / "m"
+    main(["--simulate", "--limit", "10", "--systems", "full", "--max-calls", "3", "--out", str(out)])
+    rows = (out / "results.jsonl").read_text().splitlines()
+    assert 1 <= len(rows) < 10
+
+
+def test_old_runs_resume_with_frozen_rules(tmp_path, monkeypatch):
+    from eval.run import choose_snapshot
+    from src.verifier.engine import load_rules
+    old = tmp_path / "old"; old.mkdir()
+    (old / "meta.json").write_text(json.dumps({"model": "m"}))  # written before snapshots existed
+    assert choose_snapshot(old, None) == "v1"
+    new = tmp_path / "new"; new.mkdir()
+    (new / "meta.json").write_text(json.dumps({"model": "m", "snapshot": None}))
+    assert choose_snapshot(new, None) is None and choose_snapshot(tmp_path / "fresh", None) is None
+    live = {r["id"] for r in load_rules("lab_booking")}
+    monkeypatch.setenv("PVW_DATA_DIR", str(__import__("eval.run", fromlist=["SNAPSHOTS"]).SNAPSHOTS / "v1"))
+    frozen = {r["id"] for r in load_rules("lab_booking")}
+    assert "LB-07" in live and "LB-07" not in frozen

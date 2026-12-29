@@ -12,6 +12,10 @@ actions:
     description: A resource owner (for example a lab in-charge) confirms the resource is free and allocates it
   notify_requester:
     description: System tells the requester (for example a faculty member) the outcome
+  complete_induction:
+    description: The facility in-charge gives a first-time user the orientation and safety briefing
+  submit_completion_report:
+    description: The applicant records usage and submits a completion report when the work ends
 actors:
   - student
   - faculty

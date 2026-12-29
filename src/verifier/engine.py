@@ -1,4 +1,5 @@
 """Deterministic verifier: no LLM calls. Same input always gives the same verdict."""
+import os
 from pathlib import Path
 
 import yaml
@@ -13,8 +14,14 @@ def load_yaml(path):
         return yaml.safe_load(f)
 
 
+def data_dir():
+    """Folder that holds catalogue/ and rules/. Normally the project root; the evaluation sets PVW_DATA_DIR to a frozen
+    snapshot so that results collected under older rules stay comparable."""
+    return Path(os.environ.get("PVW_DATA_DIR") or ROOT)
+
+
 def load_catalogue():
-    return load_yaml(ROOT / "catalogue" / "actions.yaml")
+    return load_yaml(data_dir() / "catalogue" / "actions.yaml")
 
 
 _RULES_PROVIDER = None
@@ -31,7 +38,7 @@ def load_rules(service):
         rules = _RULES_PROVIDER(service)
         if rules is not None:
             return rules
-    return load_yaml(ROOT / "rules" / f"{service}.yaml")["rules"]
+    return load_yaml(data_dir() / "rules" / f"{service}.yaml")["rules"]
 
 
 RULE_FIELDS = {

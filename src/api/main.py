@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 load_dotenv(override=True)  # .env (never committed) wins over stray shell variables like LLM_PROVIDER=fake
@@ -37,6 +38,11 @@ async def lifespan(app):
 app = FastAPI(title="Policy-Verified Workflow API", version="0.4.0", lifespan=lifespan)
 for r in (auth_routes.router, routes.router, flow_routes.router, admin_routes.router):
     app.include_router(r)
+
+# The React site may be served from another address than the API (for example Vite on :5173 or a deployed domain).
+# CORS_ORIGINS is a comma-separated list; the default allows the local dev server only.
+_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if o.strip()]
+app.add_middleware(CORSMiddleware, allow_origins=_origins, allow_methods=["*"], allow_headers=["*"])
 
 CODES = {401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND", 409: "CONFLICT", 413: "TOO_LARGE",
          422: "VALIDATION_ERROR", 429: "TOO_MANY_ATTEMPTS"}

@@ -4,7 +4,7 @@ import copy
 import json
 import random
 
-from src.generator.samples import FIXED, LAB_OK
+from src.generator.samples import FIXED, LAB_OK, RESEARCH_OK
 
 
 def _drop(wf, step_id):
@@ -26,6 +26,11 @@ def _mistakes(wf):
                 lambda w: _drop(w, ids["request_approval:class_advisor"]),
                 lambda w: w["steps"][0].update(inputs=["makeup_form"]),
                 lambda w: w["steps"][0].update(inputs=[])]
+    elif svc == "research_access":
+        out += [lambda w: _drop(w, ids["confirm_availability:lab_incharge"]),
+                lambda w: w["steps"][0].update(inputs=["access_application_form"]),
+                lambda w: next(s for s in w["steps"] if s["action"] == "complete_induction").update(actor="office"),
+                lambda w: next(s for s in w["steps"] if s["action"] == "submit_completion_report").update(inputs=[])]
     else:
         out += [lambda w: _drop(w, ids["confirm_availability:lab_incharge"]),
                 lambda w: next(s for s in w["steps"] if s["action"] == "confirm_availability").update(actor="office"),
@@ -42,7 +47,7 @@ class SimulatedLLM:
 
     def complete(self, system, user):
         repair = "was rejected" in user
-        wf = copy.deepcopy(LAB_OK if self.current_service == "lab_booking" else FIXED)
+        wf = copy.deepcopy({"lab_booking": LAB_OK, "research_access": RESEARCH_OK}.get(self.current_service, FIXED))
         if not repair and self.rng.random() < self.p_format:
             return "Sure! Here is the plan: first the student submits a form, then approvals follow."
         if self.rng.random() < ((1 - self.p_fix) if repair else self.p_error):

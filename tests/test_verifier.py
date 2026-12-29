@@ -73,7 +73,7 @@ def test_lab_booking_hod_before_availability_is_rejected():
         {"id": "s1", "action": "submit_form", "actor": "faculty", "inputs": ["lab_booking_form", "requested_slot"]},
         {"id": "s2", "action": "request_approval", "actor": "hod", "depends_on": ["s1"]},
         {"id": "s3", "action": "confirm_availability", "actor": "lab_incharge", "depends_on": ["s2"]}]}
-    assert rules_hit(bad) == {"LB-01"}
+    assert rules_hit(bad) == {"LB-04"}
 
 
 def test_lab_booking_wrong_actor_and_missing_input_are_caught():
@@ -81,9 +81,57 @@ def test_lab_booking_wrong_actor_and_missing_input_are_caught():
         {"id": "s1", "action": "submit_form", "actor": "student", "inputs": ["lab_booking_form"]},
         {"id": "s2", "action": "confirm_availability", "actor": "office", "depends_on": ["s1"]},
         {"id": "s3", "action": "request_approval", "actor": "hod", "depends_on": ["s2"]}]}
-    assert rules_hit(bad) == {"LB-03", "LB-04", "LB-05"}
+    assert rules_hit(bad) == {"LB-01", "LB-02", "LB-03"}
 
 
 def test_lab_booking_without_hod_approval_is_rejected():
     bad = {"service": "lab_booking", "steps": LAB_GOOD["steps"][:2]}
-    assert rules_hit(bad) == {"LB-02"}
+    assert rules_hit(bad) == {"LB-05"}
+
+
+def test_lab_booking_notice_before_approval_or_by_wrong_actor_is_rejected():
+    bad = {"service": "lab_booking", "steps": [
+        {"id": "s1", "action": "submit_form", "actor": "faculty", "inputs": ["lab_booking_form", "requested_slot"]},
+        {"id": "s2", "action": "confirm_availability", "actor": "lab_incharge", "depends_on": ["s1"]},
+        {"id": "s3", "action": "notify_requester", "actor": "office", "depends_on": ["s2"]},
+        {"id": "s4", "action": "request_approval", "actor": "hod", "depends_on": ["s2"]}]}
+    assert rules_hit(bad) == {"LB-06", "LB-07"}
+
+
+RA_GOOD = {"service": "research_access", "steps": [
+    {"id": "s1", "action": "submit_form", "actor": "student", "inputs": ["access_application_form", "recommendation_letter"]},
+    {"id": "s2", "action": "confirm_availability", "actor": "lab_incharge", "depends_on": ["s1"]},
+    {"id": "s3", "action": "request_approval", "actor": "lab_incharge", "depends_on": ["s2"]},
+    {"id": "s4", "action": "notify_student", "actor": "system", "depends_on": ["s3"]}]}
+
+
+def test_research_access_minimal_and_full_paths_pass():
+    from src.generator.samples import RESEARCH_OK
+    assert verify(Workflow(**RA_GOOD)).valid
+    assert verify(Workflow(**RESEARCH_OK)).valid
+
+
+def test_research_access_skipping_review_or_letter_is_rejected():
+    bad = {"service": "research_access", "steps": [
+        {"id": "s1", "action": "submit_form", "actor": "student", "inputs": ["access_application_form"]},
+        {"id": "s2", "action": "request_approval", "actor": "lab_incharge", "depends_on": ["s1"]},
+        {"id": "s3", "action": "notify_student", "actor": "system", "depends_on": ["s2"]}]}
+    assert rules_hit(bad) == {"RA-01", "RA-03"}  # missing letter, and no technical review before approval
+    no_review = {"service": "research_access", "steps": [
+        {"id": "s1", "action": "submit_form", "actor": "student", "inputs": ["access_application_form", "recommendation_letter"]},
+        {"id": "s2", "action": "request_approval", "actor": "lab_incharge", "depends_on": ["s1"]},
+        {"id": "s3", "action": "notify_student", "actor": "system", "depends_on": ["s2"]}]}
+    assert rules_hit(no_review) == {"RA-03"}
+
+
+def test_research_access_induction_and_report_rules():
+    steps = [dict(s) for s in RA_GOOD["steps"]] + [
+        {"id": "s5", "action": "complete_induction", "actor": "office", "depends_on": ["s4"]},
+        {"id": "s6", "action": "submit_completion_report", "actor": "student", "inputs": [], "depends_on": ["s5"]}]
+    assert rules_hit({"service": "research_access", "steps": steps}) == {"RA-08", "RA-10"}
+    early = {"service": "research_access", "steps": [
+        {"id": "s1", "action": "submit_form", "actor": "student", "inputs": ["access_application_form", "recommendation_letter"]},
+        {"id": "s2", "action": "submit_completion_report", "actor": "student", "inputs": ["completion_report"], "depends_on": ["s1"]},
+        {"id": "s3", "action": "confirm_availability", "actor": "lab_incharge", "depends_on": ["s1"]},
+        {"id": "s4", "action": "request_approval", "actor": "lab_incharge", "depends_on": ["s3"]}]}
+    assert "RA-09" in rules_hit(early)

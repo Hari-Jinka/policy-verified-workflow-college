@@ -36,18 +36,28 @@ def list_announcements(limit=20):
 
 
 def sync_from_yaml():
-    """Import rules/*.yaml as version 1 for any service that has no policy yet. Safe to call repeatedly."""
+    """Make the rules files and the database agree, without ever overwriting a person's work.
+    - a service with no policy yet: the file is imported as version 1;
+    - a service whose active version was imported from a file (created_by 'system') and whose file now carries a
+      different version label: the file is published as a new version, and the old one stays in the history;
+    - a service whose active version was published by an administrator is left alone.
+    Safe to call repeatedly. Returns the services that changed."""
     made = []
     for f in sorted((ROOT / "rules").glob("*.yaml")):
         data = load_yaml(f)
-        service = data["service"]
-        with connect() as c:
-            if c.execute(text("SELECT 1 FROM policies WHERE service=:s"), {"s": service}).first():
-                continue
-            c.execute(text("INSERT INTO policies(service,version,label,rules,status,note,created_by,created_at) "
-                           "VALUES (:s,1,:l,:r,'active','Imported from rules file',:by,:now)"),
-                      dict(s=service, l=str(data.get("version", "")), r=json.dumps(data["rules"]), by="system", now=_now()))
-        made.append(service)
+        service, label = data["service"], str(data.get("version", ""))
+        cur = active(service)
+        if cur is None:
+            with connect() as c:
+                if c.execute(text("SELECT 1 FROM policies WHERE service=:s"), {"s": service}).first():
+                    continue  # versions exist but none is active (an administrator's choice): do not touch
+                c.execute(text("INSERT INTO policies(service,version,label,rules,status,note,created_by,created_at) "
+                               "VALUES (:s,1,:l,:r,'active','Imported from rules file',:by,:now)"),
+                          dict(s=service, l=label, r=json.dumps(data["rules"]), by="system", now=_now()))
+            made.append(service)
+        elif cur["created_by"] == "system" and cur["label"] != label and cur["rules"] != data["rules"]:
+            publish(service, data["rules"], f"Updated from rules file (version {label})", "system", label=label)
+            made.append(service)
     return made
 
 

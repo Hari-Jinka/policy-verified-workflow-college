@@ -1,0 +1,29 @@
+# Evaluation requests. Only services that already have rules can be scored.
+# Add more (teammates: aim for 10-20 per service, in your own words, including messy ones).
+requests:
+  # ---- make-up exam ----
+  - {id: MX-01, service: makeup_exam, text: "I missed my internal exam because I was unwell. How do I apply for a make-up exam?"}
+  - {id: MX-02, service: makeup_exam, text: "I had fever on the day of my lab internal and could not attend. How can I get a make-up?"}
+  - {id: MX-03, service: makeup_exam, text: "Please tell me the process to write the mid-term again, I was admitted in hospital."}
+  - {id: MX-04, service: makeup_exam, text: "missed internal exam due to family emergency pls help how to apply makeup"}
+  - {id: MX-05, service: makeup_exam, text: "I was representing the college in a sports event during my internal test. What should I do to get a make-up exam?"}
+  - {id: MX-06, service: makeup_exam, text: "My bus broke down and I reached after the exam hall closed. Can I still get a make-up internal exam?"}
+  - {id: MX-07, service: makeup_exam, text: "I want to apply for a make-up examination for the Data Structures internal I could not write."}
+  - {id: MX-08, service: makeup_exam, text: "What are the steps for a student to get permission to retake a missed class test?"}
+  - {id: MX-09, service: makeup_exam, text: "I met with an accident and have a medical certificate. I need a make-up for two internal exams."}
+  - {id: MX-10, service: makeup_exam, text: "sir I missed the assignment test yesterday because of viral fever, how to apply for another chance"}
+  - {id: MX-11, service: makeup_exam, text: "I was out of station for my sister's wedding during the internal exam. Is a make-up exam possible and how do I ask?"}
+  - {id: MX-12, service: makeup_exam, text: "Need makeup exam procedure. Missed the second internal due to dengue."}
+  # ---- lab booking (faculty) ----
+  - {id: LB-01, service: lab_booking, text: "I am a faculty member and need to book the computer lab on Friday from 10 am to 1 pm for a practical class."}
+  - {id: LB-02, service: lab_booking, text: "How do I reserve the networks lab for a two hour session next Tuesday afternoon?"}
+  - {id: LB-03, service: lab_booking, text: "Need the AI lab for a workshop on 15th January for 60 students, full day. What is the process?"}
+  - {id: LB-04, service: lab_booking, text: "book lab 3 for my mini project review thursday 2pm pls"}
+  - {id: LB-05, service: lab_booking, text: "I want to conduct an extra lab session for final year students this Saturday. How do I request the lab?"}
+  - {id: LB-06, service: lab_booking, text: "As a faculty I need the physics lab for an internal practical exam next week, morning slot."}
+  - {id: LB-07, service: lab_booking, text: "Please guide me to book the seminar hall computer lab for a guest lecture demo."}
+  - {id: LB-08, service: lab_booking, text: "We need the IoT lab for 3 days for a hackathon. How should I get it allotted?"}
+  - {id: LB-09, service: lab_booking, text: "Request to reserve the programming lab every Wednesday for the next month for remedial classes."}
+  - {id: LB-10, service: lab_booking, text: "how to get lab booked for my students' project demo on monday, 11 to 12"}
+  - {id: LB-11, service: lab_booking, text: "I need to book the database lab tomorrow for a make-up lab session for absent students."}
+  - {id: LB-12, service: lab_booking, text: "Can you tell me the steps for faculty to book the electronics lab for a certification exam?"}

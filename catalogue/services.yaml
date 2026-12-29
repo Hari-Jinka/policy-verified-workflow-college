@@ -17,3 +17,6 @@ services:
   - id: lab_booking
     name: Lab booking
     description: Faculty request to book a laboratory for a date and time slot
+  - id: research_access
+    name: Research facility access
+    description: Request access to a shared research, computing or prototyping facility for a project

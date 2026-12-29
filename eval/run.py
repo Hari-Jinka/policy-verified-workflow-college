@@ -7,6 +7,7 @@
 """
 import argparse
 import json
+import os
 import re
 import time
 from datetime import datetime
@@ -17,7 +18,7 @@ from dotenv import load_dotenv
 
 from src.generator.llm_client import LLMError, make_client_from_env
 from src.loop.orchestrator import run as run_loop
-from src.verifier.engine import ROOT, check_structure, load_catalogue, load_yaml, verify
+from src.verifier.engine import ROOT, check_structure, data_dir, load_catalogue, load_yaml, verify
 
 from .metrics import SYSTEMS, is_error
 
@@ -30,6 +31,10 @@ CONFIG = {
     "full_hints": ("full", "max", True),
 }
 DEFAULT_SYSTEMS = ["llm_only", "llm_schema", "llm_prompt_rules", "full"]
+
+
+class DailyLimitReached(Exception):
+    """The provider's per-day quota is used up. Retrying is pointless, so the run stops cleanly and can be resumed later."""
 
 
 class CountingLLM:
@@ -57,6 +62,8 @@ class CountingLLM:
                 return self.inner.complete(system, user)
             except (LLMError, httpx.TransportError) as e:
                 msg = str(e)
+                if msg.startswith("HTTP 429") and ("per day" in msg or "(RPD)" in msg or "(TPD)" in msg):
+                    raise DailyLimitReached(msg) from e
                 transient = isinstance(e, httpx.TransportError) or any(msg.startswith(f"HTTP {c}") for c in ("429", "500", "502", "503", "504"))
                 if not transient or attempt == self.retries:
                     raise
@@ -65,15 +72,30 @@ class CountingLLM:
                 wait = min(wait * 2, 60)
 
 
+SNAPSHOTS = ROOT / "eval" / "snapshots"
+
+
 def load_requests(path=None):
     return load_yaml(Path(path) if path else ROOT / "eval" / "dataset.yaml")["requests"]
+
+
+def choose_snapshot(out, requested):
+    """Which frozen copy of rules, catalogue and dataset a run uses.
+    New runs use the live files. A run started before snapshots existed (no "snapshot" in its meta.json) was made with
+    the files that are saved as snapshot v1, so resuming it uses those, and its results stay comparable."""
+    meta = out / "meta.json"
+    if requested:
+        return requested
+    if meta.exists():
+        return json.loads(meta.read_text(encoding="utf-8")).get("snapshot", "v1")
+    return None
 
 
 def judge(wf, expected_service, catalogue):
     """Ground truth, independent of the system under test: structure + the YAML rules of the service the student needs.
     Returns (valid or None if there are no rules, [rule ids])."""
     try:
-        rules = load_yaml(ROOT / "rules" / f"{expected_service}.yaml")["rules"]
+        rules = load_yaml(data_dir() / "rules" / f"{expected_service}.yaml")["rules"]
     except FileNotFoundError:
         return None, []
     if wf is None:
@@ -95,6 +117,8 @@ def evaluate_one(system, item, llm, max_rounds, catalogue):
     latency = time.time() - t0
     accepted = res.status == "released"
     failed = (not accepted) and res.reason.startswith("LLM call failed")  # the service, not the method, failed
+    if failed and ("per day" in res.reason or "(RPD)" in res.reason or "(TPD)" in res.reason or "DailyLimitReached" in res.reason):
+        raise DailyLimitReached(res.reason)
     valid, ids = judge(res.workflow, item["service"], catalogue) if accepted else (None, [])
     first = res.rounds[0].workflow if res.rounds else None
     d1, _ = judge(first, item["service"], catalogue)
@@ -120,6 +144,8 @@ def main(argv=None):
     ap.add_argument("--resume", default=None, help="existing output folder to continue")
     ap.add_argument("--simulate", action="store_true", help="SIMULATED model, only to test the pipeline")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--snapshot", default=None, help="use a frozen copy of rules/catalogue/dataset (for example v1); see eval/snapshots")
+    ap.add_argument("--max-calls", type=int, default=0, help="stop cleanly after about this many model calls (to stay under a daily quota)")
     a = ap.parse_args(argv)
 
     load_dotenv(override=True)
@@ -130,6 +156,17 @@ def main(argv=None):
     out = Path(a.resume or a.out or ROOT / "eval" / "results" / datetime.now().strftime("%Y%m%d-%H%M%S"))
     out.mkdir(parents=True, exist_ok=True)
     rows_path = out / "results.jsonl"
+    snapshot = choose_snapshot(out, a.snapshot)
+    if snapshot:
+        snap_dir = SNAPSHOTS / snapshot
+        if not snap_dir.is_dir():
+            ap.error(f"unknown snapshot '{snapshot}'")
+        os.environ["PVW_DATA_DIR"] = str(snap_dir)
+        if not a.dataset:
+            a.dataset = str(snap_dir / "dataset.yaml")
+        print(f"Using frozen rules snapshot '{snapshot}' so this run stays comparable.", flush=True)
+    else:
+        os.environ.pop("PVW_DATA_DIR", None)
 
     if a.simulate:
         from .simulated import SimulatedLLM
@@ -154,10 +191,15 @@ def main(argv=None):
     catalogue = load_catalogue()
     (out / "meta.json").write_text(json.dumps({
         "model": model, "simulated": a.simulate, "systems": systems, "runs": a.runs, "max_rounds": a.max_rounds,
-        "n_requests": len(items), "started": datetime.now().isoformat(timespec="seconds")}, indent=2), encoding="utf-8")
+        "n_requests": len(items), "snapshot": snapshot, "started": datetime.now().isoformat(timespec="seconds")}, indent=2), encoding="utf-8")
 
     total = len(systems) * len(items) * a.runs
+    todo = total - len([d for d in done if d[0] in systems])
+    print(f"Already finished: {total - todo} of {total}. To run now: {todo} (rows that failed earlier because of the service are tried again).", flush=True)
     k = 0
+    n_done = 0
+    used_calls = 0
+    stop = False
     with rows_path.open("a", encoding="utf-8") as f:
         for run_no in range(1, a.runs + 1):
             for item in items:
@@ -165,15 +207,30 @@ def main(argv=None):
                     k += 1
                     if (system, item["id"], run_no) in done:
                         continue
-                    row = evaluate_one(system, item, llm, a.max_rounds, catalogue)
+                    if a.max_calls and used_calls >= a.max_calls:
+                        print(f"\nStopped: reached --max-calls {a.max_calls}. Run the same command again later to continue.", flush=True)
+                        stop = True
+                        break
+                    try:
+                        row = evaluate_one(system, item, llm, a.max_rounds, catalogue)
+                    except DailyLimitReached as e:
+                        print(f"\nStopped: the provider's daily limit is used up.\n{str(e)[:300]}\nRun the same command again after the limit resets (usually the next day). Nothing was lost.", flush=True)
+                        stop = True
+                        break
+                    used_calls += row["llm_calls"]
                     row["run"] = run_no
                     f.write(json.dumps(row) + "\n")
                     f.flush()
-                    print(f"[{k}/{total}] {system:16} {item['id']} run{run_no} -> {row['status']}"
+                    n_done += 1
+                    print(f"[{n_done}/{todo} this session | slot {k}/{total}] {system:16} {item['id']} run{run_no} -> {row['status']}"
                           f"{' UNSAFE' if row['accepted_unsafe'] else ''} ({row['llm_calls']} calls, {row['retries']} retries)", flush=True)
+                if stop:
+                    break
+            if stop:
+                break
     from .report import build
     build(out)
-    print(f"\nDone. Open {out / 'report.md'}")
+    print(f"\n{'Partial report (run not finished)' if stop else 'Done'}. Open {out / 'report.md'}")
 
 
 if __name__ == "__main__":
