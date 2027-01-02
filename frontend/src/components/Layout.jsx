@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import api from "../api/client.js";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext.jsx";
-import { roleName } from "../lib/labels.js";
+import { hasAny, roleName, rolesOf } from "../lib/labels.js";
 import { Avatar, Pill, roleTone } from "./ui.jsx";
 
 const I = {
@@ -14,34 +15,57 @@ const I = {
   users: "M16 11a4 4 0 10-8 0M4 21a8 8 0 0116 0",
   rule: "M9 11l3 3 8-8M20 12v7a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h9",
   people: "M12 12a4 4 0 100-8 4 4 0 000 8zM4 21a8 8 0 0116 0",
+  flask: "M9 3h6M10 3v6l-5 9a2 2 0 002 3h10a2 2 0 002-3l-5-9V3M8 15h8",
+  cal: "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4",
+  bell: "M6 16V11a6 6 0 1112 0v5l2 2H4zM10 20a2 2 0 004 0",
+  wrench: "M14 6a4 4 0 005 5l-9 9a2 2 0 01-3-3l9-9a4 4 0 00-2-2z",
+  log: "M5 4h14v16H5zM8 9h8M8 13h8M8 17h5",
+  check: "M5 13l4 4L19 7",
 };
 const Icon = ({ d }) => (
   <svg viewBox="0 0 24 24" className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>
 );
 
-function menuFor(role) {
+function menuFor(user) {
+  const has = (...r) => hasAny(user, r);
   const policies = { to: "/policies", label: "Policies & Updates", icon: I.gavel };
-  if (role === "student" || role === "faculty")
-    return [
-      { group: "Services", items: [
-        { to: "/", label: "Overview", icon: I.home, end: true },
-        { to: "/new", label: "New Request", icon: I.plus },
-        { to: "/requests", label: "My Requests", icon: I.doc },
-        policies,
-        { to: "/help", label: "Help", icon: I.help },
-      ] },
-    ];
-  if (role === "admin")
-    return [
-      { group: "Review", items: [{ to: "/review", label: "Review Console", icon: I.users }, policies] },
-      { group: "Administration", items: [
-        { to: "/admin/policies", label: "Policy Manager", icon: I.rule },
-        { to: "/admin/people", label: "Notices & Users", icon: I.people },
-      ] },
-    ];
-  const work = [{ to: "/tasks", label: "My Tasks", icon: I.inbox }];
-  if (role === "office") work.push({ to: "/review", label: "Review Console", icon: I.users });
-  return [{ group: "Work", items: [...work, policies] }];
+  const groups = [];
+  if (has("faculty")) {
+    groups.push({ group: "Laboratories", items: [
+      { to: "/", label: "Overview", icon: I.home, end: true },
+      { to: "/book", label: "Book a Lab", icon: I.plus },
+      { to: "/labs", label: "Lab Catalogue", icon: I.flask },
+      { to: "/bookings", label: "My Bookings", icon: I.cal },
+    ] });
+    groups.push({ group: "Requests", items: [
+      { to: "/new", label: "Other Request", icon: I.doc },
+      { to: "/requests", label: "My Requests", icon: I.doc },
+      policies,
+      { to: "/help", label: "Help", icon: I.help },
+    ] });
+  } else if (has("student")) {
+    groups.push({ group: "Services", items: [
+      { to: "/", label: "Overview", icon: I.home, end: true },
+      { to: "/new", label: "New Request", icon: I.plus },
+      { to: "/requests", label: "My Requests", icon: I.doc },
+      { to: "/labs", label: "Lab Catalogue", icon: I.flask },
+      policies,
+      { to: "/help", label: "Help", icon: I.help },
+    ] });
+  }
+  const work = [];
+  if (has("office", "class_advisor", "hod", "dean", "warden", "lab_incharge")) work.push({ to: "/tasks", label: "My Tasks", icon: I.inbox });
+  if (has("lab_incharge", "admin")) work.push({ to: "/manage-labs", label: "Manage Labs", icon: I.wrench });
+  if (has("office", "admin")) work.push({ to: "/review", label: "Review Console", icon: I.users });
+  if (work.length) {
+    if (!has("faculty", "student")) work.push({ to: "/labs", label: "Lab Catalogue", icon: I.flask }, policies);
+    groups.push({ group: "Work", items: work });
+  }
+  const admin = [];
+  if (has("admin", "policy_reviewer")) admin.push({ to: "/admin/policy-drafts", label: "Policy Documents", icon: I.check });
+  if (has("admin")) admin.push({ to: "/admin/policies", label: "Policy Manager", icon: I.rule }, { to: "/admin/people", label: "Notices & Users", icon: I.people }, { to: "/admin/audit", label: "Audit Log", icon: I.log });
+  if (admin.length) groups.push({ group: "Administration", items: admin });
+  return groups;
 }
 
 export default function Layout({ appName, tagline }) {
@@ -49,6 +73,14 @@ export default function Layout({ appName, tagline }) {
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
+  const [unread, setUnread] = useState(0);
+  useEffect(() => {
+    let stop = false;
+    const tick = () => api.get("/notifications").then((r) => { if (!stop) setUnread(r.data.unread); }).catch(() => {});
+    tick();
+    const t = setInterval(tick, 20000);
+    return () => { stop = true; clearInterval(t); };
+  }, [location.pathname]);
   const doLogout = async () => { await logout(); navigate("/login"); };
 
   const side = (
@@ -63,7 +95,7 @@ export default function Layout({ appName, tagline }) {
         </div>
       </div>
       <nav className="relative flex-1 space-y-5 overflow-y-auto px-3 pb-4">
-        {menuFor(user.role).map((g) => (
+        {menuFor(user).map((g) => (
           <div key={g.group}>
             <div className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-widest text-slate-500">{g.group}</div>
             <div className="space-y-1">
@@ -89,12 +121,17 @@ export default function Layout({ appName, tagline }) {
           </div>
         ))}
       </nav>
+      <NavLink to="/notifications" onClick={() => setOpen(false)}
+        className={({ isActive }) => `relative mx-3 mb-2 flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${isActive ? "bg-white/20 text-white" : "text-slate-300 hover:bg-white/10 hover:text-white"}`}>
+        <Icon d={I.bell} /> Notifications
+        {unread > 0 && <span className="ml-auto rounded-full bg-rose-500 px-2 py-0.5 text-xs font-bold text-white">{unread > 99 ? "99+" : unread}</span>}
+      </NavLink>
       <div className="relative m-3 rounded-2xl bg-white/10 p-3 ring-1 ring-white/10 backdrop-blur">
         <div className="flex items-center gap-3">
           <Avatar name={user.name} />
           <div className="min-w-0">
             <div className="truncate text-sm font-semibold text-white">{user.name}</div>
-            <Pill tone={roleTone(user.role)}>{roleName(user.role)}</Pill>
+            <div className="flex flex-wrap gap-1">{rolesOf(user).map((r) => <Pill key={r} tone={roleTone(r)}>{roleName(r)}</Pill>)}</div>
           </div>
         </div>
         <button onClick={doLogout} className="mt-3 w-full rounded-lg bg-white/10 px-3 py-2 text-sm font-medium text-slate-100 transition hover:bg-white/20">Log out</button>

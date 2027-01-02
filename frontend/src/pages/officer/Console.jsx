@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import api, { errMsg } from "../../api/client.js";
 import { Rounds, Violations } from "../../components/RequestResult.jsx";
 import { useAuth } from "../../auth/AuthContext.jsx";
@@ -32,11 +32,15 @@ function Detail({ rid, onChanged }) {
     catch (e) { setError(errMsg(e)); }
     finally { setBusy(false); }
   }
+  const working = useRef(false);
   async function remove() {
-    setBusy(true); setDelError("");
+    if (working.current) return;
+    working.current = true; setBusy(true); setDelError("");
     try { await api.delete(`/requests/${rid}`); setAsk(false); onChanged(); }
-    catch (e) { setDelError(errMsg(e)); }
-    finally { setBusy(false); }
+    catch (e) {
+      if (e.response?.status === 404) { setAsk(false); onChanged(); } // already gone
+      else setDelError(errMsg(e));
+    } finally { working.current = false; setBusy(false); }
   }
   if (error && !t) return <Alert tone="error">{error}</Alert>;
   if (!t || !res) return <Spinner />;

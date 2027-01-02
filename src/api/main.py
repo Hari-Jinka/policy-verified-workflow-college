@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 
 load_dotenv(override=True)  # .env (never committed) wins over stray shell variables like LLM_PROVIDER=fake
 
-from src.api import admin_routes, auth_routes, flow_routes, routes  # noqa: E402
+from src.api import admin_routes, auth_routes, flow_routes, lab_routes, routes  # noqa: E402
 from src.storage import policies, users  # noqa: E402
 from src.storage.database import database_label, get_engine  # noqa: E402
 
@@ -35,8 +35,8 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="Policy-Verified Workflow API", version="0.4.0", lifespan=lifespan)
-for r in (auth_routes.router, routes.router, flow_routes.router, admin_routes.router):
+app = FastAPI(title="Policy-Verified Workflow API", version="0.5.0", lifespan=lifespan)
+for r in (auth_routes.router, routes.router, flow_routes.router, lab_routes.router, admin_routes.router):
     app.include_router(r)
 
 # The React site may be served from another address than the API (for example Vite on :5173 or a deployed domain).

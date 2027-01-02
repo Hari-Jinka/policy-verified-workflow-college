@@ -25,12 +25,12 @@ def _all(con, sql, **p):
     return [dict(r) for r in con.execute(text(sql), p).mappings().all()]
 
 
-def create_request(text_, service, requester=None, user_id=None):
+def create_request(text_, service, requester=None, user_id=None, booking=None):
     rid = "rq_" + uuid.uuid4().hex[:12]
     with connect() as c:
-        c.execute(text("INSERT INTO requests(id,text,service,status,created_at,requester,user_id) "
-                       "VALUES (:id,:t,:s,'queued',:now,:r,:u)"),
-                  dict(id=rid, t=text_, s=service, now=_now(), r=requester, u=user_id))
+        c.execute(text("INSERT INTO requests(id,text,service,status,created_at,requester,user_id,booking) "
+                       "VALUES (:id,:t,:s,'queued',:now,:r,:u,:b)"),
+                  dict(id=rid, t=text_, s=service, now=_now(), r=requester, u=user_id, b=json.dumps(booking) if booking else None))
     log_event(rid, requester or "student", "Request submitted")
     return rid
 
@@ -150,7 +150,9 @@ def delete_request(rid):
     delete the files from disk (they are not in the database)."""
     with connect() as c:
         paths = [r[0] for r in c.execute(text("SELECT stored_path FROM documents WHERE request_id=:id"), {"id": rid}).all()]
-        for table in ("documents", "tasks", "rounds", "events"):
+        for bid in [r[0] for r in c.execute(text("SELECT id FROM bookings WHERE request_id=:id"), {"id": rid}).all()]:
+            c.execute(text("DELETE FROM booking_slots WHERE booking_id=:b"), {"b": bid})
+        for table in ("documents", "tasks", "rounds", "events", "bookings"):
             c.execute(text(f"DELETE FROM {table} WHERE request_id=:id"), {"id": rid})
         c.execute(text("DELETE FROM requests WHERE id=:id"), {"id": rid})
     return paths

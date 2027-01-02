@@ -54,6 +54,15 @@ def main():
     referred("student1", "Student A", "I need a bonafide certificate for a bank loan.", "bonafide", "no rules defined for service 'bonafide'")
     referred("student2", "Student B", "I need leave for three days for a family function.", "leave", "no rules defined for service 'leave'")
     referred("student2", "Student B", "How do I get a make-up for the lab internal I missed?", "makeup_exam", "still invalid after 3 rounds", 3)
+    from src.storage import labs
+    if not labs.list_labs(include_inactive=True):  # DEMO labs: invented for screens and tests, not real data
+        dept = labs.create_department("DEMO", "Demo Department")
+        week = [{"weekday": d, "open_time": "09:00", "close_time": "17:00"} for d in range(5)]
+        inc = ids["lab1"]
+        labs.create_lab({"code": "DEMO-CS1", "name": "Demo Computer Lab", "capacity": 40, "department_id": dept["id"], "location": "Demo block",
+                         "facilities": ["Workstations", "Projector"], "schedule": week, "incharge_user_id": inc})
+        labs.create_lab({"code": "DEMO-PH1", "name": "Demo Physics Lab", "capacity": 25, "department_id": dept["id"], "location": "Demo block",
+                         "facilities": ["Oscilloscopes"], "schedule": week, "incharge_user_id": inc})
     print(f"Seeded demo users ({len(DEMO_USERS)}, password '{password}') and 5 requests into {db.db_path()}")
 
 

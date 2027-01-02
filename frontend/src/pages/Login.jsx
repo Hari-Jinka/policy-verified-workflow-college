@@ -22,7 +22,7 @@ export default function Login({ appName }) {
     try {
       if (tab === "Log in") {
         const user = await login(f.username, f.password);
-        navigate(from && from !== "/login" ? from : homeFor(user.role), { replace: true });
+        navigate(from && from !== "/login" ? from : homeFor(user), { replace: true });
       } else {
         await api.post("/auth/register", { username: f.username, name: f.name, password: f.password, roll_no: f.roll_no || null });
         setDone("Account created. You can log in now.");

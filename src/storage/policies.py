@@ -49,7 +49,7 @@ def sync_from_yaml():
         cur = active(service)
         if cur is None:
             with connect() as c:
-                if c.execute(text("SELECT 1 FROM policies WHERE service=:s"), {"s": service}).first():
+                if c.execute(text("SELECT 1 FROM policies WHERE service=:s AND status IN ('active','archived')"), {"s": service}).first():
                     continue  # versions exist but none is active (an administrator's choice): do not touch
                 c.execute(text("INSERT INTO policies(service,version,label,rules,status,note,created_by,created_at) "
                                "VALUES (:s,1,:l,:r,'active','Imported from rules file',:by,:now)"),
@@ -87,18 +87,53 @@ def list_active():
 
 def history(service):
     with connect() as c:
-        rows = c.execute(text("SELECT * FROM policies WHERE service=:s ORDER BY version DESC"), {"s": service}).mappings().all()
+        rows = c.execute(text("SELECT * FROM policies WHERE service=:s AND status IN ('active','archived') ORDER BY version DESC"),
+                         {"s": service}).mappings().all()
     return [_row(r) for r in rows]
 
 
-def publish(service, rules, note, by, label=None):
+# ---- drafts extracted from an uploaded policy document (need a reviewer before they take effect) -------
+def add_draft(service, rules, note, by, source_file):
+    with connect() as c:
+        nxt = c.execute(text("SELECT COALESCE(MAX(id),0)+1 FROM policies")).scalar()
+        c.execute(text("INSERT INTO policies(service,version,label,rules,status,note,created_by,created_at,source,source_file) "
+                       "VALUES (:s,:v,'draft',:r,'draft',:n,:by,:now,'llm',:f)"),  # drafts get a unique negative version
+                  dict(s=service, v=-nxt, r=json.dumps(rules), n=note, by=by, now=_now(), f=source_file))
+        pid = c.execute(text("SELECT MAX(id) FROM policies")).scalar()
+    return get_policy(pid)
+
+
+def get_policy(policy_id):
+    with connect() as c:
+        r = c.execute(text("SELECT * FROM policies WHERE id=:i"), {"i": policy_id}).mappings().first()
+    return _row(r) if r else None
+
+
+def list_drafts():
+    with connect() as c:
+        rows = c.execute(text("SELECT * FROM policies WHERE status='draft' ORDER BY id DESC")).mappings().all()
+    return [_row(r) for r in rows]
+
+
+def close_draft(policy_id, status, by):
+    """status: 'rejected' (kept for the record). A published draft is removed; its content is now a real version."""
+    with connect() as c:
+        if status == "published":
+            c.execute(text("DELETE FROM policies WHERE id=:i AND status='draft'"), {"i": policy_id})
+        else:
+            c.execute(text("UPDATE policies SET status=:s, reviewed_by=:by WHERE id=:i AND status='draft'"),
+                      dict(s=status, by=by, i=policy_id))
+
+
+def publish(service, rules, note, by, label=None, source=None, reviewed_by=None):
     """New version becomes active; the previous one is archived. Announces the change."""
     with connect() as c:
-        top = c.execute(text("SELECT COALESCE(MAX(version),0) FROM policies WHERE service=:s"), {"s": service}).scalar()
+        top = c.execute(text("SELECT COALESCE(MAX(version),0) FROM policies WHERE service=:s AND version>0"), {"s": service}).scalar()
         c.execute(text("UPDATE policies SET status='archived' WHERE service=:s AND status='active'"), {"s": service})
-        c.execute(text("INSERT INTO policies(service,version,label,rules,status,note,created_by,created_at) "
-                       "VALUES (:s,:v,:l,:r,'active',:n,:by,:now)"),
-                  dict(s=service, v=top + 1, l=label or f"v{top + 1}", r=json.dumps(rules), n=note, by=by, now=_now()))
+        c.execute(text("INSERT INTO policies(service,version,label,rules,status,note,created_by,created_at,source,reviewed_by) "
+                       "VALUES (:s,:v,:l,:r,'active',:n,:by,:now,:src,:rb)"),
+                  dict(s=service, v=top + 1, l=label or f"v{top + 1}", r=json.dumps(rules), n=note, by=by, now=_now(),
+                       src=source or "manual", rb=reviewed_by))
         add_announcement("policy", f"Rules updated: {service} (version {top + 1})", note or "", by, con=c)
     return active(service)
 
@@ -106,7 +141,7 @@ def publish(service, rules, note, by, label=None):
 def activate(policy_id, by):
     """Roll back (or forward) to an existing version."""
     with connect() as c:
-        row = c.execute(text("SELECT * FROM policies WHERE id=:i"), {"i": policy_id}).mappings().first()
+        row = c.execute(text("SELECT * FROM policies WHERE id=:i AND status IN ('active','archived')"), {"i": policy_id}).mappings().first()
         if not row:
             return None
         c.execute(text("UPDATE policies SET status='archived' WHERE service=:s AND status='active'"), {"s": row["service"]})

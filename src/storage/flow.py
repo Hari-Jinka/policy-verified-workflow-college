@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import text
 
-from . import db
+from . import db, labs, notify
 from .database import connect
 
 REQUESTER_ACTORS = {"student", "faculty"}
@@ -47,6 +47,13 @@ def activate(rid, workflow):
                            dep=json.dumps(s.get("depends_on") or []), now=_now()))
     db.set_stage(rid, "in_progress")
     db.log_event(rid, "system", f"Workflow started: {len(workflow['steps'])} steps")
+    req = db.get_request(rid)
+    if req and req.get("booking"):
+        # the structured booking form already captured what the form step asks for
+        for t in get_tasks(rid):
+            if t["action"] == "submit_form" and t["actor"] in REQUESTER_ACTORS:
+                _set(t["id"], "done", by=req["requester"])
+                db.log_event(rid, req["requester"] or "requester", "Form submitted (booking details)")
     advance(rid)
 
 
@@ -67,8 +74,15 @@ def advance(rid):
         changed = False
         for t in tasks:
             if t["status"] == "waiting" and all(d in done for d in t["depends_on"]):
-                changed |= _set(t["id"], "ready", only_from="waiting")
+                if _set(t["id"], "ready", only_from="waiting"):
+                    changed = True
+                    if t["actor"] != "system":
+                        _notify_ready(rid, t)
             elif t["status"] == "ready" and t["actor"] == "system":
+                if t["action"].startswith("notify") and _is_booking(rid) and _pending_real_work(tasks, t):
+                    continue  # the confirmation is sent only after every human step is done
+                if t["action"].startswith("notify") and _is_booking(rid) and not _gate(rid):
+                    return
                 if _set(t["id"], "done", by="system", only_from="ready"):
                     db.log_event(rid, "system", _title(t) + " (automatic)")
                     changed = True
@@ -76,8 +90,52 @@ def advance(rid):
             break
     tasks = get_tasks(rid)
     if tasks and all(t["status"] == "done" for t in tasks):
+        if _is_booking(rid) and not _gate(rid):
+            return
         db.set_stage(rid, "completed")
         db.log_event(rid, "system", "Request completed")
+
+
+def _is_booking(rid):
+    r = db.get_request(rid)
+    return bool(r and r.get("booking"))
+
+
+def _pending_real_work(tasks, this):
+    """True while any step other than automatic notices is unfinished."""
+    return any(t["status"] != "done" and t["id"] != this["id"] and not (t["actor"] == "system" and t["action"].startswith("notify"))
+               for t in tasks)
+
+
+def _gate(rid):
+    """Execution gate for lab bookings: create the booking (re-validated, in one transaction) or stop the request."""
+    ok, msg = labs.execute_booking(rid)
+    req = db.get_request(rid)
+    if ok:
+        if msg != "already booked":
+            db.log_event(rid, "system", "Booking confirmed: " + msg)
+            notify.notify(req["user_id"], "Booking confirmed", req["text"], rid)
+        return True
+    with connect() as c:
+        c.execute(text("UPDATE tasks SET status='cancelled', updated_at=:now WHERE request_id=:r AND status IN ('waiting','ready')"),
+                  dict(now=_now(), r=rid))
+    db.set_stage(rid, "rejected")
+    db.log_event(rid, "system", "Booking could not be confirmed: " + msg)
+    notify.notify(req["user_id"], "Booking could not be confirmed", msg, rid)
+    notify.audit("system", "booking.failed", "request", rid, msg)
+    return False
+
+
+def _notify_ready(rid, t):
+    req = db.get_request(rid)
+    if t["actor"] in REQUESTER_ACTORS:
+        notify.notify(req["user_id"], "Action needed on your request", f"Step: {_title(t)}", rid)
+        return
+    only = None
+    if t["actor"] == "lab_incharge" and req.get("booking"):
+        lab = labs.get_lab(json.loads(req["booking"])["lab_id"], include_inactive=True)
+        only = lab["incharge_user_id"] if lab else None
+    notify.notify_role(t["actor"], "A request needs your decision", req["text"][:200], rid, only_user=only)
 
 
 def _title(t):
@@ -104,16 +162,38 @@ def complete(task_id, by_name, approved=True, note=None):
                       dict(now=_now(), r=t["request_id"]))
         db.set_stage(t["request_id"], "rejected")
         db.log_event(t["request_id"], by_name, f"Rejected at step {t['seq']} ({t['action']}): {note}")
+        req = db.get_request(t["request_id"])
+        notify.notify(req["user_id"], "Your request was rejected", f"{by_name}: {note}", t["request_id"])
     return True
 
 
-def inbox(role, limit=100):
+def may_act(task, user):
+    """A person may decide a task only if they hold its role; a lab in-charge only for their own lab."""
+    if task["actor"] not in user["roles"]:
+        return False
+    req = db.get_request(task["request_id"])
+    if task["actor"] == "lab_incharge" and req and req.get("booking"):
+        lab = labs.get_lab(json.loads(req["booking"])["lab_id"], include_inactive=True)
+        return not lab or lab["incharge_user_id"] in (None, user["id"])
+    return True
+
+
+def inbox(user, limit=100):
+    roles = sorted(set(user["roles"]))
+    marks = ",".join(f":r{i}" for i in range(len(roles)))
     with connect() as c:
         rows = c.execute(text(
-            "SELECT t.*, r.text AS request_text, r.requester, r.service, r.created_at AS requested_at "
-            "FROM tasks t JOIN requests r ON r.id=t.request_id "
-            "WHERE t.status='ready' AND t.actor=:role ORDER BY t.updated_at, t.id LIMIT :n"), {"role": role, "n": limit}).mappings().all()
-    return [_task(r) for r in rows]
+            "SELECT t.*, r.text AS request_text, r.requester, r.service, r.created_at AS requested_at, r.booking AS booking "
+            f"FROM tasks t JOIN requests r ON r.id=t.request_id "
+            f"WHERE t.status='ready' AND t.actor IN ({marks}) ORDER BY t.updated_at, t.id LIMIT :n"),
+            {**{f"r{i}": r for i, r in enumerate(roles)}, "n": limit}).mappings().all()
+    out = []
+    for r in rows:
+        t = _task(r)
+        if may_act(t, user):
+            t["booking"] = json.loads(t["booking"]) if t["booking"] else None
+            out.append(t)
+    return out
 
 
 # ---- documents ---------------------------------------------------------------------------------

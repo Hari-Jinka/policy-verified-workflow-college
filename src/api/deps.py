@@ -13,11 +13,11 @@ def current_user(authorization: str | None = Header(default=None)):
 
 def require_roles(*roles):
     def dep(user=Depends(current_user)):
-        if user["role"] not in roles:
+        if not set(user["roles"]) & set(roles):
             raise HTTPException(status_code=403, detail="your role cannot do this")
         return user
     return dep
 
 
 def is_staff(user):
-    return user["role"] not in users.REQUESTER_ROLES
+    return bool(set(user["roles"]) - users.REQUESTER_ROLES)

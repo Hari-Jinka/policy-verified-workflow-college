@@ -7,7 +7,7 @@ from src.api.deps import current_user, is_staff, require_roles
 from src.api.schemas import DecisionIn, RequestIn
 from src.generator.llm_client import make_client_from_env
 from src.loop.orchestrator import run
-from src.storage import db, flow, policies, users
+from src.storage import db, flow, labs, notify, policies, users
 from src.verifier.engine import ROOT, check_rule, check_structure, load_catalogue, load_rules, load_yaml, set_rules_provider
 from src.verifier.models import Workflow
 
@@ -98,10 +98,14 @@ def process_request(rid, text, service, llm):
         wf = res.workflow.model_dump() if res.workflow else None
         db.finish(rid, res.status, wf, res.reason, len(res.rounds), service=svc,
                   policy_version=active["version"] if active else None)
+        owner = db.get_request(rid)["user_id"]
         if res.status == "released":
             flow.activate(rid, wf)
+            notify.notify(owner, "Request passed the automatic checks", "It is now with the approvers.", rid)
         else:
             db.log_event(rid, "system", f"Could not be verified automatically: {res.reason}. Referred to an officer.")
+            notify.notify(owner, "Request needs officer review", res.reason, rid)
+            notify.notify_role("office", "A request was referred to you", res.reason, rid)
     except Exception:
         db.finish(rid, "failed", None, "internal error", 0)
         db.log_event(rid, "system", "Internal error. Referred to an officer.")
@@ -148,6 +152,15 @@ def _status(r):
         out["reason"] = r["reason"]
     if r["decision"]:
         out["decision"] = {"type": r["decision"], "note": r["decision_note"], "by": r["decided_by"], "at": r["decided_at"]}
+    if r.get("booking"):
+        b = json.loads(r["booking"])
+        lab = labs.get_lab(b["lab_id"], include_inactive=True)
+        b["lab_name"] = lab["name"] if lab else None
+        b["lab_code"] = lab["code"] if lab else None
+        rec = labs.list_bookings(request_id=r["id"])
+        b["booking_id"] = rec[0]["id"] if rec else None
+        b["booking_status"] = rec[0]["status"] if rec else None
+        out["booking"] = b
     out["events"] = [{"time": e["ts"], "actor": e["actor"], "event": e["event"]} for e in db.get_events(r["id"])]
     return out
 
@@ -169,12 +182,15 @@ def remove_request_files(paths):
 @router.delete("/requests/{rid}")
 def delete_request(rid: str, user=Depends(current_user)):
     """The person who made a request may delete it; an admin may delete any. Officers and approvers may not."""
-    if user["role"] not in users.REQUESTER_ROLES and user["role"] != "admin":
+    if not set(user["roles"]) & (users.REQUESTER_ROLES | {"admin"}):
         raise HTTPException(status_code=403, detail="your role cannot delete requests")
     r = _load(rid, user)
     if r["status"] in ("queued", "running"):
         raise HTTPException(status_code=409, detail="this request is still being checked; try again in a moment")
+    if labs.list_bookings(request_id=rid, status="confirmed"):
+        raise HTTPException(status_code=409, detail="this request has a confirmed booking; cancel the booking first")
     remove_request_files(db.delete_request(rid))
+    notify.audit(user["name"], "request.deleted", "request", rid)
     return {"ok": True, "deleted": rid}
 
 
@@ -243,8 +259,8 @@ def resolve(rid: str, body: DecisionIn, user=Depends(OFFICER)):
 # ---- public information -------------------------------------------------------------------------
 @router.get("/config")
 def config():
-    return {"app_name": os.getenv("APP_NAME", "College Services"),
-            "tagline": os.getenv("APP_TAGLINE", "Smart Workflows. Better Services.")}
+    return {"app_name": os.getenv("APP_NAME", "Lab Booking"),
+            "tagline": os.getenv("APP_TAGLINE", "Verified bookings, fewer clashes.")}
 
 
 @router.get("/services")

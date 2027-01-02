@@ -187,9 +187,21 @@ export default function RequestResult({ rid }) {
         <p className="mt-2 text-slate-800">{res.text}</p>
       </Card>
 
+      {res.booking && (
+        <Card className="border-sky-200 bg-sky-50/60 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-bold text-slate-900">🧪 {res.booking.lab_name} <span className="text-xs text-slate-400">{res.booking.lab_code}</span></div>
+            {res.booking.booking_status === "confirmed" ? <Pill tone="ok" dot>Booking confirmed</Pill>
+              : res.booking.booking_status === "cancelled" ? <Pill>Booking cancelled</Pill> : <Pill tone="warn" dot>Not booked yet</Pill>}
+          </div>
+          <div className="mt-1 text-sm text-slate-700">{res.booking.date} · {res.booking.start}–{res.booking.end} · {res.booking.attendees} attendees</div>
+          <div className="text-xs text-slate-500">{res.booking.purpose}. The time is reserved only after every approval, and is checked again at that moment.</div>
+        </Card>
+      )}
+
       {checking && (
         <Alert tone="info">
-          <div className="flex items-center gap-3"><Spinner className="h-5 w-5" /> Checking your request against the college rules…</div>
+          <div className="flex items-center gap-3"><Spinner className="h-5 w-5" /> Checking your request against the policy rules…</div>
           {res.events?.length > 0 && <ul className="mt-2 list-disc pl-8 text-xs">{res.events.map((e, i) => <li key={i}>{e.event}</li>)}</ul>}
         </Alert>
       )}

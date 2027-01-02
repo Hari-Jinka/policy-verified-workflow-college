@@ -10,3 +10,5 @@ sqlalchemy>=2
 psycopg[binary]>=3
 python-multipart
 matplotlib>=3.8
+pypdf
+python-docx

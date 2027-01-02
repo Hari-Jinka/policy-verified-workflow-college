@@ -98,7 +98,7 @@ def submit_task(task_id: int, user=Depends(REQUESTER)):
 @router.get("/inbox")
 def inbox(user=Depends(APPROVER)):
     out = []
-    for t in flow.inbox(user["role"]):
+    for t in flow.inbox(user):
         t["documents"] = flow.list_documents(t["request_id"])
         out.append(t)
     return out
@@ -107,7 +107,7 @@ def inbox(user=Depends(APPROVER)):
 @router.post("/tasks/{task_id}/decide")
 def decide_task(task_id: int, body: TaskDecisionIn, user=Depends(APPROVER)):
     t = flow.get_task(task_id)
-    if not t or t["actor"] != user["role"]:
+    if not t or not flow.may_act(t, user):
         raise HTTPException(status_code=404, detail="task not found")  # not yours: same answer as missing
     approved = body.decision == "approve"
     if not approved and len(body.note.strip()) < 3:

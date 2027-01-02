@@ -1,6 +1,6 @@
 import json
 
-SYSTEM_TEMPLATE = """You turn a student's request into a workflow for college administrative services.
+SYSTEM_TEMPLATE = """You turn a student's request into a workflow for institutional administrative services.
 Reply with ONE JSON object and nothing else. No explanations, no markdown.
 
 Format:
@@ -22,7 +22,7 @@ def build_system_prompt(catalogue, services, rule_hints=None):
     policy_block = ""
     if rule_hints:
         lines = "\n".join(f"- {h}" for h in rule_hints)
-        policy_block = f"\nCollege policy for this service (follow it):\n{lines}\n"
+        policy_block = f"\nInstitutional policy for this service (follow it):\n{lines}\n"
     return SYSTEM_TEMPLATE.format(
         services=", ".join(s["id"] for s in services),
         actions=", ".join(catalogue["actions"]),

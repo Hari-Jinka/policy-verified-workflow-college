@@ -200,5 +200,5 @@ export function Avatar({ name = "?", size = "h-9 w-9", className = "" }) {
   return <span className={cx("grid shrink-0 place-items-center rounded-full bg-gradient-to-br text-xs font-bold text-white shadow-sm", grad, size, className)} aria-hidden>{initials}</span>;
 }
 
-const ROLE_TONE = { student: "info", faculty: "violet", office: "warn", class_advisor: "ok", hod: "violet", dean: "bad", warden: "warn", lab_incharge: "info", admin: "bad" };
+const ROLE_TONE = { student: "info", faculty: "violet", office: "warn", class_advisor: "ok", hod: "violet", dean: "bad", warden: "warn", lab_incharge: "info", admin: "bad", policy_reviewer: "ok" };
 export const roleTone = (r) => ROLE_TONE[r] || "plain";

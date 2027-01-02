@@ -1,6 +1,6 @@
 export const ROLE_LABEL = {
   student: "Student", faculty: "Faculty", office: "Office", class_advisor: "Class Advisor", hod: "HOD",
-  dean: "Dean", warden: "Warden", lab_incharge: "Lab In-charge", admin: "Admin",
+  dean: "Dean", warden: "Warden", lab_incharge: "Lab In-charge", admin: "Admin", policy_reviewer: "Policy Reviewer",
 };
 export const REQUESTER_ROLES = ["student", "faculty"];
 export const APPROVER_ROLES = ["office", "class_advisor", "hod", "dean", "warden", "lab_incharge"];
@@ -14,7 +14,7 @@ export const STATUS_TONE = {
   released: "ok", officer_approved: "ok", resolved: "ok", referred: "bad", failed: "bad", queued: "warn", running: "warn",
 };
 export const TERMINAL = ["released", "referred", "failed", "officer_approved", "resolved"];
-export const STAGE_LABEL = { in_progress: "In progress", completed: "Completed", rejected: "Rejected" };
+export const STAGE_LABEL = { in_progress: "In progress", completed: "Completed", rejected: "Rejected", cancelled: "Cancelled" };
 
 export const ACTION_LABEL = {
   submit_form: "Submit Form", verify_documents: "Verify Documents", request_approval: "Approval",
@@ -48,3 +48,16 @@ export const SERVICE_STYLE = {
   fee_concession: { emoji: "💳", chip: "border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100", tile: "from-teal-500 to-cyan-600" },
 };
 export const serviceStyle = (id) => SERVICE_STYLE[id] || { emoji: "📌", chip: "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100", tile: "from-slate-500 to-slate-700" };
+
+export const LAB_STAFF_ROLES = ["admin", "lab_incharge"];
+export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+/** Roles of a user (main role plus extras). */
+export const rolesOf = (u) => (u?.roles?.length ? u.roles : u?.role ? [u.role] : []);
+export const hasAny = (u, list) => rolesOf(u).some((r) => list.includes(r));
+export const hoursSummary = (schedule = []) => {
+  if (!schedule.length) return "No opening hours set";
+  const byText = {};
+  schedule.forEach((w) => { const k = `${w.open_time}–${w.close_time}`; (byText[k] = byText[k] || []).push(DAYS[w.weekday]); });
+  return Object.entries(byText).map(([k, d]) => `${d.join(", ")} ${k}`).join(" · ");
+};
+export const today = () => new Date().toISOString().slice(0, 10);

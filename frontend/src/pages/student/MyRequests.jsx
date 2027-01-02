@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import api, { errMsg } from "../../api/client.js";
 import { Alert, Card, ConfirmDialog, DeleteButton, Empty, PageHeader, Spinner, StatusPill } from "../../components/ui.jsx";
@@ -14,13 +14,18 @@ export default function MyRequests() {
   const load = useCallback(() => api.get("/my-requests").then((r) => setRows(r.data)).catch((e) => setError(errMsg(e))), []);
   useEffect(() => { load(); }, [load]);
 
+  const working = useRef(false); // ignores a second click while the first delete is still running
   async function remove() {
-    setBusy(true); setDlgError("");
+    if (working.current || !ask) return;
+    working.current = true; setBusy(true); setDlgError("");
+    const id = ask.id;
     try {
-      await api.delete(`/requests/${ask.id}`);
-      setNotice(`Deleted ${ask.id}.`); setAsk(null); await load();
-    } catch (e) { setDlgError(errMsg(e)); }
-    finally { setBusy(false); }
+      await api.delete(`/requests/${id}`);
+      setNotice(`Deleted ${id}.`); setAsk(null); await load();
+    } catch (e) {
+      if (e.response?.status === 404) { setNotice(`${id} was already deleted.`); setAsk(null); await load(); } // already gone: nothing left to do
+      else setDlgError(errMsg(e));
+    } finally { working.current = false; setBusy(false); }
   }
   return (
     <>
