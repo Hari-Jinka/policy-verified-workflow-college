@@ -157,6 +157,27 @@ def status(rid: str, user=Depends(current_user)):
     return _status(_load(rid, user))
 
 
+def remove_request_files(paths):
+    from pathlib import Path
+    for p in paths:
+        try:
+            Path(p).unlink(missing_ok=True)
+        except OSError:
+            pass  # a file that cannot be removed must not block deleting the record
+
+
+@router.delete("/requests/{rid}")
+def delete_request(rid: str, user=Depends(current_user)):
+    """The person who made a request may delete it; an admin may delete any. Officers and approvers may not."""
+    if user["role"] not in users.REQUESTER_ROLES and user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="your role cannot delete requests")
+    r = _load(rid, user)
+    if r["status"] in ("queued", "running"):
+        raise HTTPException(status_code=409, detail="this request is still being checked; try again in a moment")
+    remove_request_files(db.delete_request(rid))
+    return {"ok": True, "deleted": rid}
+
+
 @router.get("/requests/{rid}/trace")
 def trace(rid: str, user=Depends(current_user)):
     r = _load(rid, user)

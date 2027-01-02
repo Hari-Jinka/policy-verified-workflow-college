@@ -517,3 +517,80 @@ def test_admin_user_management(client):
 def test_bootstrap_admin_only_when_no_users(client, monkeypatch):
     assert users.bootstrap_admin() is not None
     assert users.bootstrap_admin() is None
+
+
+# ---------------- deleting ----------------
+def test_requester_can_delete_own_request_with_its_files_and_others_cannot(client, tmp_path):
+    rid, h = released(client)
+    up = upload(client, h, rid, "makeup_form", PDF, "form.pdf")
+    stored = db_stored_path(up.json()["id"])
+    assert stored and __import__("pathlib").Path(stored).exists()
+    # someone else, and staff who are not admin, cannot
+    assert client.delete(f"{API}/requests/{rid}", headers=as_user(client, "student", "two")).status_code == 404
+    assert client.delete(f"{API}/requests/{rid}", headers=as_user(client, "hod")).status_code == 403
+    assert client.get(f"{API}/requests/{rid}", headers=h).status_code == 200
+    # the owner can
+    r = client.delete(f"{API}/requests/{rid}", headers=h)
+    assert r.status_code == 200 and r.json()["deleted"] == rid
+    assert client.get(f"{API}/requests/{rid}", headers=h).status_code == 404
+    assert not __import__("pathlib").Path(stored).exists()
+    assert db.get_rounds(rid) == [] and db.get_events(rid) == [] and flow.get_tasks(rid) == [] and flow.list_documents(rid) == []
+    assert client.get(f"{API}/my-requests", headers=h).json() == []
+
+
+def db_stored_path(doc_id):
+    d = flow.get_document(doc_id)
+    return d["stored_path"] if d else None
+
+
+def test_admin_can_delete_any_request_but_not_one_being_checked(client):
+    rid, h = released(client)
+    admin = as_user(client, "admin")
+    db.set_status(rid, "running")
+    r = client.delete(f"{API}/requests/{rid}", headers=h)
+    assert r.status_code == 409
+    assert client.delete(f"{API}/requests/{rid}", headers=admin).status_code == 409
+    db.set_status(rid, "released")
+    assert client.delete(f"{API}/requests/{rid}", headers=admin).status_code == 200
+    assert client.delete(f"{API}/requests/{rid}", headers=admin).status_code == 404
+
+
+def test_delete_requires_login(client):
+    rid, _ = released(client)
+    assert client.delete(f"{API}/requests/{rid}").status_code == 401
+
+
+def test_admin_can_delete_a_person_with_safeguards(client):
+    admin = as_user(client, "admin")
+    me = client.get(f"{API}/auth/me", headers=admin).json()
+    # not yourself, and never the last active admin
+    assert client.delete(f"{API}/admin/users/{me['id']}", headers=admin).status_code == 409
+    other_admin = users.create_user("admin2", "Second Admin", "admin", "password123")
+    assert client.delete(f"{API}/admin/users/{other_admin['id']}", headers=admin).status_code == 200  # two admins: fine
+    # only admins may delete people
+    hod = users.create_user("dr.rao", "Dr Rao", "hod", "password123")
+    assert client.delete(f"{API}/admin/users/{hod['id']}", headers=as_user(client, "student")).status_code == 403
+    tok = client.post(f"{API}/auth/login", json={"username": "dr.rao", "password": "password123"}).json()["token"]
+    r = client.delete(f"{API}/admin/users/{hod['id']}", headers=admin)
+    assert r.status_code == 200 and r.json()["deleted"] == "dr.rao"
+    assert client.get(f"{API}/auth/me", headers={"Authorization": f"Bearer {tok}"}).status_code == 401  # session gone
+    assert client.post(f"{API}/auth/login", json={"username": "dr.rao", "password": "password123"}).status_code == 401
+    assert client.delete(f"{API}/admin/users/{hod['id']}", headers=admin).status_code == 404
+    assert "dr.rao" not in [u["username"] for u in client.get(f"{API}/admin/users", headers=admin).json()]
+
+
+def test_deleting_a_person_keeps_or_removes_their_requests_as_asked(client):
+    admin = as_user(client, "admin")
+    rid, h = released(client)
+    uid = client.get(f"{API}/auth/me", headers=h).json()["id"]
+    r = client.delete(f"{API}/admin/users/{uid}", headers=admin)
+    assert r.status_code == 200 and r.json()["requests_deleted"] == 0
+    assert db.get_request(rid) is not None  # kept for the record
+    assert db.get_request(rid)["user_id"] is None  # and not handed to whoever gets the same id next
+    uid2 = users.create_user("temp.s", "Temp", "student", "password123")["id"]
+    tok = client.post(f"{API}/auth/login", json={"username": "temp.s", "password": "password123"}).json()["token"]
+    use_llm([json.dumps(DRAFT)] * 3)
+    mine = client.post(f"{API}/requests", json={"text": TEXT}, headers={"Authorization": f"Bearer {tok}"}).json()["request_id"]
+    r = client.delete(f"{API}/admin/users/{uid2}?delete_requests=true", headers=admin)
+    assert r.status_code == 200 and r.json()["requests_deleted"] == 1
+    assert db.get_request(mine) is None

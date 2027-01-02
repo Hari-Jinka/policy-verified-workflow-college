@@ -1,0 +1,26 @@
+# Local stack: PostgreSQL + API. Copy .env.example to .env first. Not yet tested on every platform.
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: labs
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: labs
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U labs"]
+      interval: 5s
+      retries: 10
+  api:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://labs:${POSTGRES_PASSWORD:-change-me}@db:5432/labs
+      UPLOAD_DIR: /data/uploads
+    depends_on:
+      db: { condition: service_healthy }
+    ports: ["8000:8000"]
+    volumes: ["uploads:/data/uploads"]
+volumes:
+  pgdata:
+  uploads:

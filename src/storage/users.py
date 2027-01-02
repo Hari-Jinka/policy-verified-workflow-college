@@ -75,6 +75,26 @@ def set_active(user_id, active: bool):
             c.execute(text("DELETE FROM sessions WHERE user_id=:id"), dict(id=user_id))
 
 
+def get_user(user_id):
+    with connect() as c:
+        row = c.execute(text("SELECT id,username,name,role,roll_no,active FROM users WHERE id=:i"), {"i": user_id}).mappings().first()
+    return dict(row) if row else None
+
+
+def count_active_admins():
+    with connect() as c:
+        return c.execute(text("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1")).scalar()
+
+
+def delete_user(user_id):
+    """Remove the account and its login sessions. Requests the person made are kept unless the caller deletes them."""
+    with connect() as c:
+        c.execute(text("DELETE FROM sessions WHERE user_id=:i"), {"i": user_id})
+        # kept requests no longer belong to any account (a later account may reuse the same id number)
+        c.execute(text("UPDATE requests SET user_id=NULL WHERE user_id=:i"), {"i": user_id})
+        c.execute(text("DELETE FROM users WHERE id=:i"), {"i": user_id})
+
+
 def login(username, password):
     """Returns (token, user) or None. The same message for unknown user and wrong password."""
     with connect() as c:

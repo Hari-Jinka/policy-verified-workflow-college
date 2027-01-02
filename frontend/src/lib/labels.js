@@ -36,3 +36,15 @@ export const when = (iso) => (iso ? iso.slice(0, 16).replace("T", " ") : "");
 export const roleName = (r) => ROLE_LABEL[r] || (r ? r[0].toUpperCase() + r.slice(1) : "");
 export const stepTitle = (s) => ACTION_LABEL[s.action] || s.action;
 export const stepWho = (s) => (s.actor === "system" ? "Automatic" : roleName(s.actor));
+
+// Colour + emoji for each service (full class names so Tailwind keeps them).
+export const SERVICE_STYLE = {
+  makeup_exam: { emoji: "📝", chip: "border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100", tile: "from-sky-500 to-indigo-600" },
+  bonafide: { emoji: "📜", chip: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100", tile: "from-amber-400 to-orange-500" },
+  leave: { emoji: "🏖️", chip: "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100", tile: "from-emerald-500 to-teal-600" },
+  hostel_change: { emoji: "🏠", chip: "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100", tile: "from-rose-500 to-pink-600" },
+  lab_booking: { emoji: "🧪", chip: "border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100", tile: "from-violet-500 to-fuchsia-600" },
+  research_access: { emoji: "🔬", chip: "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100", tile: "from-indigo-500 to-violet-600" },
+  fee_concession: { emoji: "💳", chip: "border-teal-200 bg-teal-50 text-teal-700 hover:bg-teal-100", tile: "from-teal-500 to-cyan-600" },
+};
+export const serviceStyle = (id) => SERVICE_STYLE[id] || { emoji: "📌", chip: "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100", tile: "from-slate-500 to-slate-700" };

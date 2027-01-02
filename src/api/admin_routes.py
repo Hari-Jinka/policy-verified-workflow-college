@@ -2,9 +2,9 @@
 from fastapi import APIRouter, Depends, HTTPException
 
 from src.api.deps import require_roles
-from src.api.routes import _services
+from src.api.routes import _services, remove_request_files
 from src.api.schemas import ActiveIn, NoticeIn, PolicyIn, StaffIn
-from src.storage import policies, users
+from src.storage import db, policies, users
 from src.verifier.engine import validate_rules
 
 router = APIRouter(prefix="/api/v1/admin")
@@ -61,3 +61,23 @@ def set_active(user_id: int, body: ActiveIn, user=Depends(ADMIN)):
         raise HTTPException(status_code=409, detail="you cannot deactivate yourself")
     users.set_active(user_id, body.active)
     return {"ok": True}
+
+
+@router.delete("/users/{user_id}")
+def delete_user(user_id: int, delete_requests: bool = False, user=Depends(ADMIN)):
+    """Delete an account. Safe-guards: not yourself, and never the last active admin.
+    Their requests are kept for the record unless delete_requests=true."""
+    target = users.get_user(user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="person not found")
+    if user_id == user["id"]:
+        raise HTTPException(status_code=409, detail="you cannot delete your own account")
+    if target["role"] == "admin" and target["active"] and users.count_active_admins() <= 1:
+        raise HTTPException(status_code=409, detail="you cannot delete the last active admin")
+    removed = 0
+    if delete_requests:
+        for rid in db.request_ids_of_user(user_id):
+            remove_request_files(db.delete_request(rid))
+            removed += 1
+    users.delete_user(user_id)
+    return {"ok": True, "deleted": target["username"], "requests_deleted": removed}

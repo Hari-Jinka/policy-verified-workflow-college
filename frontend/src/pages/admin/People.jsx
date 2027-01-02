@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import api, { errMsg } from "../../api/client.js";
-import { Alert, Button, Card, Field, PageHeader, Pill, Spinner, Tabs } from "../../components/ui.jsx";
+import { useAuth } from "../../auth/AuthContext.jsx";
+import { Alert, Avatar, Button, Card, ConfirmDialog, DeleteButton, Field, PageHeader, Pill, Spinner, Tabs, roleTone } from "../../components/ui.jsx";
 import { ROLE_LABEL } from "../../lib/labels.js";
 
 function Notice() {
@@ -24,7 +25,12 @@ function Notice() {
 }
 
 function Accounts() {
+  const { user: me } = useAuth();
   const [rows, setRows] = useState(null);
+  const [ask, setAsk] = useState(null);
+  const [alsoRequests, setAlsoRequests] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [dlgError, setDlgError] = useState("");
   const [f, setF] = useState({ username: "", name: "", role: "faculty", password: "" });
   const [msg, setMsg] = useState({ tone: "", text: "" });
   const load = useCallback(() => api.get("/admin/users").then((r) => setRows(r.data)).catch((e) => setMsg({ tone: "error", text: errMsg(e) })), []);
@@ -39,6 +45,15 @@ function Accounts() {
     try { await api.post(`/admin/users/${u.id}/active`, { active: !u.active }); load(); }
     catch (err) { setMsg({ tone: "error", text: errMsg(err) }); }
   }
+  async function remove() {
+    setBusy(true); setDlgError("");
+    try {
+      const { data } = await api.delete(`/admin/users/${ask.id}`, { params: { delete_requests: alsoRequests } });
+      setMsg({ tone: "ok", text: `Deleted ${data.deleted}${data.requests_deleted ? ` and ${data.requests_deleted} request(s)` : ""}.` });
+      setAsk(null); setAlsoRequests(false); load();
+    } catch (err) { setDlgError(errMsg(err)); }
+    finally { setBusy(false); }
+  }
   return (
     <div className="space-y-5">
       <Alert tone={msg.tone || "info"}>{msg.text}</Alert>
@@ -46,13 +61,22 @@ function Accounts() {
         <Card className="overflow-x-auto">
           {!rows ? <div className="p-4"><Spinner /></div> : (
             <table className="w-full text-left text-sm">
-              <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-4 py-2">Username</th><th className="px-4 py-2">Name</th><th className="px-4 py-2">Role</th><th className="px-4 py-2">Status</th><th /></tr></thead>
+              <thead className="border-b border-slate-200 bg-gradient-to-r from-slate-50 to-brand-50/60 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-4 py-3">Person</th><th className="px-4 py-3">Role</th><th className="px-4 py-3">Status</th><th /></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {rows.map((u) => (
-                  <tr key={u.id}>
-                    <td className="px-4 py-2 font-medium">{u.username}</td><td className="px-4 py-2">{u.name}</td><td className="px-4 py-2">{ROLE_LABEL[u.role] || u.role}</td>
-                    <td className="px-4 py-2">{u.active ? <Pill tone="ok">Active</Pill> : <Pill>Off</Pill>}</td>
-                    <td className="px-4 py-2 text-right"><button onClick={() => toggle(u)} className="text-xs font-semibold text-brand-700 hover:underline">{u.active ? "Deactivate" : "Activate"}</button></td>
+                  <tr key={u.id} className="transition hover:bg-brand-50/50">
+                    <td className="px-4 py-2.5">
+                      <div className="flex items-center gap-3">
+                        <Avatar name={u.name} />
+                        <div className="min-w-0"><div className="truncate font-semibold text-slate-900">{u.name}</div><div className="truncate text-xs text-slate-500">{u.username}</div></div>
+                      </div>
+                    </td>
+                    <td className="px-4 py-2.5"><Pill tone={roleTone(u.role)}>{ROLE_LABEL[u.role] || u.role}</Pill></td>
+                    <td className="px-4 py-2.5">{u.active ? <Pill dot tone="ok">Active</Pill> : <Pill>Off</Pill>}</td>
+                    <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                      <button onClick={() => toggle(u)} className="mr-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-brand-700 transition hover:bg-brand-50">{u.active ? "Deactivate" : "Activate"}</button>
+                      <DeleteButton label="Delete" disabled={u.id === me.id} onClick={() => { setDlgError(""); setAlsoRequests(false); setAsk(u); }} />
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -74,6 +98,14 @@ function Accounts() {
           </form>
         </Card>
       </div>
+      <ConfirmDialog open={!!ask} title={`Delete ${ask?.name || "this person"}?`} confirmLabel="Delete person" busy={busy} error={dlgError} onConfirm={remove} onCancel={() => setAsk(null)}>
+        <p>The account <b>{ask?.username}</b> and its login sessions will be removed. They will no longer be able to log in.</p>
+        <label className="flex cursor-pointer items-start gap-2 rounded-lg bg-slate-50 p-3">
+          <input type="checkbox" className="mt-0.5 h-4 w-4 accent-red-600" checked={alsoRequests} onChange={(e) => setAlsoRequests(e.target.checked)} />
+          <span>Also delete the requests this person made (with their uploaded files). If left unticked, the requests are kept for the record.</span>
+        </label>
+        <p className="text-xs text-slate-500">You cannot delete yourself or the last active admin. To only block someone from logging in, use Deactivate instead.</p>
+      </ConfirmDialog>
     </div>
   );
 }

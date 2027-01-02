@@ -1,0 +1,28 @@
+# Closed action catalogue: the LLM may only use these actions and actors.
+actions:
+  submit_form:
+    description: Student submits a form with inputs
+  verify_documents:
+    description: Office checks the submitted documents
+  request_approval:
+    description: An authority is asked to approve
+  notify_student:
+    description: System tells the student the outcome
+  confirm_availability:
+    description: A resource owner (for example a lab in-charge) confirms the resource is free and allocates it
+  notify_requester:
+    description: System tells the requester (for example a faculty member) the outcome
+  complete_induction:
+    description: The facility in-charge gives a first-time user the orientation and safety briefing
+  submit_completion_report:
+    description: The applicant records usage and submits a completion report when the work ends
+actors:
+  - student
+  - faculty
+  - office
+  - class_advisor
+  - hod
+  - dean
+  - warden
+  - lab_incharge
+  - system

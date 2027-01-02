@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import api, { errMsg } from "../../api/client.js";
 import { Rounds, Violations } from "../../components/RequestResult.jsx";
-import { Alert, Button, Card, Empty, PageHeader, Pill, Spinner, Stat, StatusPill, Tabs } from "../../components/ui.jsx";
+import { useAuth } from "../../auth/AuthContext.jsx";
+import { Alert, Button, Card, ConfirmDialog, DeleteButton, Empty, PageHeader, Pill, Spinner, Stat, StatusPill, Tabs } from "../../components/ui.jsx";
 import { when } from "../../lib/labels.js";
 
 const BUCKETS = { Referred: "referred", Pending: "pending", Verified: "verified", Resolved: "resolved", All: "all" };
 
 function Detail({ rid, onChanged }) {
+  const { user } = useAuth();
+  const [ask, setAsk] = useState(false);
+  const [delError, setDelError] = useState("");
   const [t, setT] = useState(null);
   const [res, setRes] = useState(null);
   const [tab, setTab] = useState("Overview");
@@ -26,6 +30,12 @@ function Detail({ rid, onChanged }) {
     setBusy(true); setError("");
     try { await api.post(`/requests/${rid}/${kind}`, { note }); await load(); onChanged(); }
     catch (e) { setError(errMsg(e)); }
+    finally { setBusy(false); }
+  }
+  async function remove() {
+    setBusy(true); setDelError("");
+    try { await api.delete(`/requests/${rid}`); setAsk(false); onChanged(); }
+    catch (e) { setDelError(errMsg(e)); }
     finally { setBusy(false); }
   }
   if (error && !t) return <Alert tone="error">{error}</Alert>;
@@ -85,8 +95,12 @@ function Detail({ rid, onChanged }) {
             </div>
           )}
           {!res.decision && !needsDecision && <p className="text-xs text-slate-500">No action needed.</p>}
+          {user.role === "admin" && <><hr /><DeleteButton label="Delete this request" className="w-full justify-center border-red-200" onClick={() => { setDelError(""); setAsk(true); }} /></>}
         </aside>
       </div>
+      <ConfirmDialog open={ask} title="Delete this request?" confirmLabel="Delete request" busy={busy} error={delError} onConfirm={remove} onCancel={() => setAsk(false)}>
+        <p>Request <b>{rid}</b> from {t.requester || "unknown"} will be removed with its steps, history and uploaded files. It cannot be undone.</p>
+      </ConfirmDialog>
     </Card>
   );
 }
@@ -113,19 +127,19 @@ export default function Console() {
       <PageHeader title="Review Console" subtitle="Requests that need a human decision" />
       <Alert tone="error">{error}</Alert>
       <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Total Requests" value={stats?.total} />
+        <Stat label="Total Requests" value={stats?.total} tone="info" />
         <Stat label="Verified" value={stats?.verified} tone="ok" />
         <Stat label="Pending Review" value={stats?.pending} tone="warn" />
         <Stat label="Referred" value={stats?.referred} tone="bad" />
       </div>
       <div className="grid gap-5 lg:grid-cols-[22rem_minmax(0,1fr)]">
         <div className="space-y-3">
-          <Tabs tabs={Object.keys(BUCKETS)} value={bucket} onChange={setBucket} />
+          <Tabs fill tabs={Object.keys(BUCKETS)} value={bucket} onChange={setBucket} />
           <input className="input" placeholder="Search by request ID or name…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search" />
           {!rows ? <Spinner /> : rows.length === 0 ? <Empty>Nothing here.</Empty> : (
             <Card className="max-h-[32rem] divide-y divide-slate-100 overflow-y-auto">
               {rows.map((r) => (
-                <button key={r.id} onClick={() => setRid(r.id)} className={`block w-full px-3 py-2.5 text-left hover:bg-slate-50 ${rid === r.id ? "bg-brand-50" : ""}`}>
+                <button key={r.id} onClick={() => setRid(r.id)} className={`block w-full border-l-4 px-3 py-2.5 text-left transition hover:bg-slate-50 ${rid === r.id ? "border-brand-500 bg-brand-50" : "border-transparent"}`}>
                   <div className="flex items-center justify-between gap-2"><span className="text-sm font-semibold">{r.id}</span><StatusPill status={r.status} /></div>
                   <div className="truncate text-xs text-slate-500">{r.requester || "-"} · {when(r.created_at).slice(5, 10)}</div>
                 </button>

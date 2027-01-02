@@ -142,3 +142,20 @@ def last_draft(rid):
         if r["draft"]:
             return json.loads(r["draft"])
     return None
+
+
+# ---- deleting ---------------------------------------------------------------------------------
+def delete_request(rid):
+    """Remove a request and everything that hangs off it. Returns the stored file paths so the caller can
+    delete the files from disk (they are not in the database)."""
+    with connect() as c:
+        paths = [r[0] for r in c.execute(text("SELECT stored_path FROM documents WHERE request_id=:id"), {"id": rid}).all()]
+        for table in ("documents", "tasks", "rounds", "events"):
+            c.execute(text(f"DELETE FROM {table} WHERE request_id=:id"), {"id": rid})
+        c.execute(text("DELETE FROM requests WHERE id=:id"), {"id": rid})
+    return paths
+
+
+def request_ids_of_user(user_id):
+    with connect() as c:
+        return [r[0] for r in c.execute(text("SELECT id FROM requests WHERE user_id=:u"), {"u": user_id}).all()]
